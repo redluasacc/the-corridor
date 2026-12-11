@@ -196,7 +196,7 @@ function genCode(){
 function initRoom(code,isHost){
   NET.roomCode=code; NET.isHost=isHost;
   NET.room=joinRoom(TRYSTERO_CONFIG,'corridor-'+code);
-  NET.selfId=trysteroSelfId;
+  NET.selfId=(trysteroSelfId)||(NET.room&&NET.room.selfId)||'';
   NET.hostId=isHost?NET.selfId:'';
   const [send,get]=NET.room.makeAction('game');
   NET.send=send;
@@ -210,11 +210,14 @@ function initRoom(code,isHost){
         fireCd:0, reloading:0, invuln:0,
         name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false
       };
-      send({t:'hostinfo', hostId:NET.selfId, roomCode:code}, peerId);
-      broadcastLobby();
-      if(state==='playing') sendLevelStartTo(peerId);
+      setTimeout(()=>{
+        if(!NET.active) return;
+        try{ send({t:'hostinfo', hostId:NET.selfId, roomCode:code}, peerId); }catch(e){ console.warn('hostinfo send failed',e); }
+        broadcastLobby();
+        if(state==='playing') sendLevelStartTo(peerId);
+      }, 400);
     } else {
-      send({t:'whoHost'}, peerId);
+      setTimeout(()=>{ if(NET.active) try{ send({t:'whoHost'}, peerId); }catch(e){ console.warn('whoHost send failed',e); } }, 400);
     }
     audioSys.sfx.join();
   });
@@ -252,7 +255,7 @@ function handleIncoming(data,peerId){
     return;
   }
   switch(data.t){
-    case 'lobby': NET.lobbyPlayers=data.players; break;
+    case 'lobby': NET.lobbyPlayers=data.players; if(data.roomCode) NET.roomCode=data.roomCode; break;
     case 'startGame':
       playCutscene(LEVELS[data.levelIndex].intro,()=>{
         if(pendingLevelStart){ receiveLevelStart(pendingLevelStart); pendingLevelStart=null; }
@@ -445,6 +448,7 @@ function cleanupNetwork(){
   pendingLevelStart=null;
   NET.active=false; NET.isHost=false; NET.peers={}; NET.remotePlayers={}; NET.send=null; NET.hostId=''; NET.selfId='';
   NET.pendingSounds=[];
+  NET._lobbyT=0;
 }
 
 /* ============================================================
@@ -1479,7 +1483,13 @@ function update(dt){
     if(loadT>2.2){ state='menu'; updateMenuItems(); audioSys.startMusic('menu'); }
     return;
   }
-  if(state==='menu'||state==='howto'||state==='mpmenu'||state==='mpjoin'||state==='connecting'||state==='mplobby'){ gameTime+=dt; return; }
+  if(state==='menu'||state==='howto'||state==='mpmenu'||state==='mpjoin'||state==='connecting'||state==='mplobby'){
+    if(state==='mplobby'&&NET.active&&NET.isHost){
+      NET._lobbyT=(NET._lobbyT||0)+dt;
+      if(NET._lobbyT>1.5){ NET._lobbyT=0; try{ broadcastLobby(); }catch(e){} }
+    } else { NET._lobbyT=0; }
+    gameTime+=dt; return;
+  }
   if(state==='cutscene'){ updateCutscene(dt); gameTime+=dt; return; }
   if(state==='paused'||state==='shop'||state==='base'){ gameTime+=dt; return; }
   if(state==='levelclear'||state==='dead'||state==='won'){ gameTime+=dt; updateParticles(dt); return; }
