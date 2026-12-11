@@ -14,7 +14,20 @@
 <body>
 <canvas id="game" tabindex="0"></canvas>
 <script type="module">
-import {joinRoom, selfId as trysteroSelfId} from 'https://cdn.jsdelivr.net/npm/trystero@0.21.6/mqtt/+esm';
+const _qp = new URLSearchParams(location.search);
+let WS_SERVER = _qp.get('server') || localStorage.getItem('wsServer') || 'ws://localhost:8765';
+
+(async function loadSiteConfig(){
+  try {
+    const r = await fetch('./site.json', {cache:'no-store'});
+    if(!r.ok) return;
+    const j = await r.json();
+    if(j && typeof j.url === 'string' && j.url.trim()){
+      WS_SERVER = j.url.trim();
+      try { localStorage.setItem('wsServer', WS_SERVER); } catch(e){}
+    }
+  } catch(e){ console.warn('site.json load failed', e); }
+})();
 
 (function(){
 'use strict';
@@ -187,7 +200,7 @@ const DISCOVERY_ROOM = 'corridor-lobbies-v4';
 
 const NET = {
   active:false, isHost:false,
-  room:null, send:null, selfId:'', hostId:'',
+  room:null, ws:null, send:null, selfId:'', hostId:'',
   roomCode:'', peers:{}, remotePlayers:{}, lobbyPlayers:[],
   lastInput:0, connecting:false, error:'',
   lobbyList:[], pendingSounds:[]
@@ -202,42 +215,57 @@ function genCode(){
   return s;
 }
 
+function netSend(msg, target){
+  if(!NET.ws || NET.ws.readyState!==1) return;
+  const out = (typeof msg==='object' && msg!==null) ? Object.assign({}, msg) : msg;
+  if(target) { if(typeof out==='object') out.to = target; }
+  try { NET.ws.send(JSON.stringify(out)); } catch(e){ console.warn('netSend failed',e); }
+}
 function initRoom(code,isHost){
   NET.roomCode=code; NET.isHost=isHost;
-  NET.room=joinRoom(TRYSTERO_CONFIG,'corridor-'+code);
-  NET.selfId=(trysteroSelfId)||(NET.room&&NET.room.selfId)||'';
-  NET.hostId=isHost?NET.selfId:'';
-  const [send,get]=NET.room.makeAction('game');
-  NET.send=send;
-  get((data,peerId)=>handleIncoming(data,peerId));
-  NET.room.onPeerJoin(peerId=>{
-    NET.peers[peerId]=true;
-    if(NET.isHost){
-      NET.remotePlayers[peerId]={
-        id:peerId, x:100,y:100, angle:0, hp:100,maxHp:100,
-        curSlot:-1, slots:[null,null,null], dmgMul:1,
-        fireCd:0, reloading:0, invuln:0,
-        name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false
-      };
-      setTimeout(()=>{
-        if(!NET.active) return;
-        try{ send({t:'hostinfo', hostId:NET.selfId, roomCode:code}, peerId); }catch(e){ console.warn('hostinfo send failed',e); }
-        broadcastLobby();
-        if(state==='playing') sendLevelStartTo(peerId);
-      }, 400);
-    } else {
-      setTimeout(()=>{ if(NET.active) try{ send({t:'whoHost'}, peerId); }catch(e){ console.warn('whoHost send failed',e); } }, 400);
+  NET.peers={}; NET.remotePlayers={};
+  NET.active=false; NET.hostId=isHost?'':NET.hostId;
+  if(NET.ws){ try{ NET.ws.close(); }catch(e){} NET.ws=null; }
+  let base = (WS_SERVER||'ws://localhost:8765').replace(/\/$/,'');
+  if(base.startsWith('https://')) base = 'wss://' + base.slice(8);
+  else if(base.startsWith('http://')) base = 'ws://' + base.slice(7);
+  const url = base + '/?room=' + encodeURIComponent(code);
+  const ws = new WebSocket(url);
+  NET.ws=ws;
+  NET.send = netSend;
+  ws.onopen = () => {
+    try { ws.send(JSON.stringify({t:'join', name: isHost?'HOST':'P', isHost:!!isHost})); } catch(e){ console.warn('join send failed',e); }
+  };
+  ws.onmessage = (ev) => {
+    let data; try { data = JSON.parse(ev.data); } catch(e){ return; }
+    if(data.t==='joined'){
+      NET.active=true;
+      NET.selfId=data.id;
+      if(isHost){ NET.hostId=data.id; NET.peers[data.id]=true; }
+      // existing peers
+      if(Array.isArray(data.peers)){
+        for(const pe of data.peers){
+          if(pe.id===NET.selfId) continue;
+          NET.peers[pe.id]=true;
+          if(NET.isHost){
+            if(!NET.remotePlayers[pe.id]){
+              NET.remotePlayers[pe.id]={ id:pe.id, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false };
+            }
+          } else {
+            if(pe.isHost) NET.hostId=pe.id;
+          }
+        }
+      }
+      if(state==='connecting'){ state='mplobby'; }
+      if(NET.isHost){ setTimeout(()=>{ if(NET.active) broadcastLobby(); }, 200); }
+      return;
     }
-    audioSys.sfx.join();
-  });
-  NET.room.onPeerLeave(peerId=>{
-    delete NET.peers[peerId];
-    delete NET.remotePlayers[peerId];
-    if(NET.isHost) broadcastLobby();
-    if(!NET.isHost && peerId===NET.hostId){ cleanupNetwork(); state='menu'; updateMenuItems(); audioSys.startMusic('menu'); }
-    audioSys.sfx.leave();
-  });
-  NET.active=true;
+    handleIncoming(data, data.from || data.id);
+  };
+  ws.onclose = () => {
+    if(NET.active){ cleanupNetwork(); if(!isHost){ state='menu'; try{ updateMenuItems(); }catch(e){} audioSys.startMusic('menu'); } }
+  };
+  ws.onerror = (e) => { console.warn('ws error', e); };
 }
 
 function sendLevelStartTo(peerId){
@@ -249,6 +277,29 @@ function broadcastLevelStart(){
   broadcast({t:'levelStart',levelIndex,cfg:levelCfg,MAP_W,MAP_H,grid:Array.from(grid),props,shadows,rooms,exitDoor,mode});
 }
 function handleIncoming(data,peerId){
+  if(!peerId) peerId=data.from||data.id;
+  if(data.t==='peerJoin'){
+    const pid=data.id||peerId; if(!pid||pid===NET.selfId) return;
+    NET.peers[pid]=true;
+    if(NET.isHost){
+      if(!NET.remotePlayers[pid]){
+        NET.remotePlayers[pid]={id:pid, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false};
+      }
+      setTimeout(()=>{ if(NET.active){ netSend({t:'hostinfo',hostId:NET.selfId,roomCode:NET.roomCode}, pid); broadcastLobby(); if(state==='playing') sendLevelStartTo(pid); } }, 200);
+    } else {
+      if(data.isHost) NET.hostId=pid;
+    }
+    audioSys.sfx.join();
+    return;
+  }
+  if(data.t==='peerLeave'){
+    const pid=data.id||peerId;
+    delete NET.peers[pid]; delete NET.remotePlayers[pid];
+    if(NET.isHost) broadcastLobby();
+    if(!NET.isHost && pid===NET.hostId){ cleanupNetwork(); state='menu'; try{ updateMenuItems(); }catch(e){} audioSys.startMusic('menu'); }
+    audioSys.sfx.leave();
+    return;
+  }
   if(data.t==='hostinfo'){ NET.hostId=data.hostId; if(data.roomCode) NET.roomCode=data.roomCode; return; }
   if(data.t==='whoHost'){ if(NET.isHost) NET.send({t:'hostinfo',hostId:NET.selfId,roomCode:NET.roomCode},peerId); return; }
   if(NET.isHost){
@@ -304,8 +355,8 @@ function startHost(){
       const code=genCode();
       initRoom(code,true);
       NET.lobbyPlayers=[{id:NET.selfId,name:'HOST (you)'}];
-      NET.connecting=false; state='mplobby';
-      joinDiscovery(); announceLobby();
+      try{ joinDiscovery(); }catch(e){}
+      try{ announceLobby(); }catch(e){}
       audioSys.sfx.uiSelect();
       cvs.focus();
     }catch(e){
@@ -319,7 +370,6 @@ function startJoin(code){
   setTimeout(()=>{
     try{
       initRoom(code.toUpperCase(),false);
-      NET.connecting=false; state='mplobby';
       audioSys.sfx.join();
       cvs.focus();
     }catch(e){
@@ -420,8 +470,8 @@ function applySnapshot(msg){
   exitDoor=msg.exitDoor; phase=msg.phase; stats=msg.stats; money=msg.money;
   if(msg.sounds) for(const s of msg.sounds){ try{ audioSys.sfx[s.type](s.arg); }catch(e){} }
 }
-function joinDiscovery(){
-  if(discoveryRoom) return;
+function joinDiscovery(){ return; }
+function _joinDiscovery_unused(){ if(discoveryRoom) return;
   try{
     discoveryRoom=joinRoom(TRYSTERO_CONFIG,DISCOVERY_ROOM);
     const [send,get]=discoveryRoom.makeAction('lobbydata');
@@ -451,9 +501,7 @@ function announceLobby(){
 }
 function cleanupNetwork(){
   if(announceInterval){ clearInterval(announceInterval); announceInterval=null; }
-  if(NET.room){ try{ NET.room.leave(); }catch(e){} NET.room=null; }
-  if(discoveryRoom){ try{ discoveryRoom.leave(); }catch(e){} discoveryRoom=null; }
-  discoverySend=null;
+  if(NET.ws){ try{ NET.ws.close(); }catch(e){} NET.ws=null; }
   pendingLevelStart=null;
   NET.active=false; NET.isHost=false; NET.peers={}; NET.remotePlayers={}; NET.send=null; NET.hostId=''; NET.selfId='';
   NET.pendingSounds=[];
@@ -1925,6 +1973,7 @@ function renderMPMenu(){
     text(items[i],W/2,y+2,sel?'#ffffff':'#8f7bb8',sel?12:10,'center');
   }
   if(NET.error) text('ERROR: '+NET.error,W/2,H-40,'#ff2d55',8,'center');
+  text('server: '+WS_SERVER,W/2,H-24,'#6b4f96',7,'center');
   text('ESC — BACK',W-6,H-6,'#2a1f3d',7,'right');
 }
 
