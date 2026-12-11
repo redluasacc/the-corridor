@@ -262,7 +262,7 @@ function initRoom(code,isHost){
         }
       }
       if(state==='connecting'){ state='mplobby'; }
-      if(NET.isHost){ setTimeout(()=>{ if(NET.active) broadcastLobby(); }, 200); }
+      if(NET.isHost){ setTimeout(()=>{ if(NET.active) broadcastLobby(); }, 50); }
       return;
     }
     handleIncoming(data, data.from || data.id);
@@ -291,7 +291,7 @@ function handleIncoming(data,peerId){
       if(!NET.remotePlayers[pid]){
         NET.remotePlayers[pid]={id:pid, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false};
       }
-      setTimeout(()=>{ if(NET.active){ netSend({t:'hostinfo',hostId:NET.selfId,roomCode:NET.roomCode}, pid); broadcastLobby(); if(state==='playing') sendLevelStartTo(pid); } }, 200);
+      setTimeout(()=>{ if(NET.active){ netSend({t:'hostinfo',hostId:NET.selfId,roomCode:NET.roomCode}, pid); broadcastLobby(); if(state==='playing') sendLevelStartTo(pid); } }, 50);
     } else {
       if(data.isHost) NET.hostId=pid;
     }
@@ -413,8 +413,6 @@ function hostSendSnapshot(){
     bossActive,
     bullets:bullets.map(b=>({x:b.x,y:b.y,vx:b.vx,vy:b.vy})),
     pickups:pickups.map(p=>({x:p.x,y:p.y,type:p.type,sub:p.sub,bob:p.bob})),
-    particles:particles.map(p=>({x:p.x,y:p.y,life:p.life,maxLife:p.maxLife,color:p.color,size:p.size})),
-    texts:texts.map(t=>({x:t.x,y:t.y,text:t.text,color:t.color,life:t.life,maxLife:t.maxLife})),
     exitDoor, phase, stats, money, sounds
   });
 }
@@ -471,8 +469,8 @@ function applySnapshot(msg){
   bossActive=!!msg.bossActive;
   bullets=msg.bullets.map(b=>({...b,dmg:0,life:1}));
   pickups=msg.pickups.map(p=>({...p}));
-  particles=msg.particles.map(p=>({...p,vx:0,vy:0}));
-  texts=msg.texts.map(t=>({...t}));
+  if(msg.particles) particles=msg.particles.map(p=>({...p,vx:0,vy:0}));
+  if(msg.texts) texts=msg.texts.map(t=>({...t}));
   exitDoor=msg.exitDoor; phase=msg.phase; stats=msg.stats; money=msg.money;
   if(msg.sounds) for(const s of msg.sounds){ try{ audioSys.sfx[s.type](s.arg); }catch(e){} }
 }
@@ -1584,7 +1582,8 @@ function update(dt){
         }
         if(rp.firing&&rp.fireCd<=0&&rp.reloading<=0) fireForPlayer(rp);
       }
-      hostSendSnapshot();
+      NET._snapT=(NET._snapT||0)+dt;
+      if(NET._snapT>=0.033){ NET._snapT=0; hostSendSnapshot(); }
     } else {
       updatePlayer(dt);
       if(performance.now()-NET.lastInput>33){ NET.lastInput=performance.now(); clientSendInput(); }

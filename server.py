@@ -83,33 +83,43 @@ async def read_frame(reader):
     return opcode, payload
 
 
-async def send_frame(writer, text):
+def encode_text_frame(text):
     data = text.encode("utf-8")
-    # unmasked server frame
     if len(data) < 126:
         header = bytes([0x81, len(data)])
     elif len(data) < 65536:
         header = bytes([0x81, 126]) + struct.pack("!H", len(data))
     else:
         header = bytes([0x81, 127]) + struct.pack("!Q", len(data))
-    writer.write(header + data)
+    return header + data
+
+
+async def send_frame(writer, text):
+    writer.write(encode_text_frame(text))
     await writer.drain()
 
 
 async def send_json(writer, obj):
-    await send_frame(writer, json.dumps(obj))
+    writer.write(encode_text_frame(json.dumps(obj, separators=(",", ":"))))
+    await writer.drain()
 
 
 async def broadcast_room(room, obj, exclude=None):
-    targets = list(rooms.get(room, {}).keys())
+    frame = encode_text_frame(json.dumps(obj, separators=(",", ":")))
+    targets = [w for w in list(rooms.get(room, {}).keys()) if w is not exclude and w in conns]
     for w in targets:
-        if w is exclude:
-            continue
-        if w in conns:
-            try:
-                await send_json(w, obj)
-            except Exception:
-                pass
+        try:
+            w.write(frame)
+        except Exception:
+            pass
+    await asyncio.gather(*[safe_drain(w) for w in targets], return_exceptions=True)
+
+
+async def safe_drain(w):
+    try:
+        await w.drain()
+    except Exception:
+        pass
 
 
 async def handle_conn(reader, writer):
@@ -135,6 +145,10 @@ async def handle_conn(reader, writer):
         room = "default"
     room = room.strip()[:32]
 
+    try:
+        writer.transport.set_nodelay(True)
+    except Exception:
+        pass
     cid = make_id()
     conns[writer] = {"room": room, "id": cid, "isHost": False}
     rooms.setdefault(room, {})[writer] = cid
