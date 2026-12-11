@@ -14,14 +14,11 @@
 <body>
 <canvas id="game" tabindex="0"></canvas>
 <script type="module">
-import {joinRoom} from 'https://cdn.jsdelivr.net/npm/trystero@0.21.6/mqtt/+esm';
+import {joinRoom, selfId as trysteroSelfId} from 'https://cdn.jsdelivr.net/npm/trystero@0.21.6/mqtt/+esm';
 
 (function(){
 'use strict';
 
-/* ============================================================
-   THE CORRIDOR — v2.2 Co-op (fixed lobby input)
-   ============================================================ */
 const W=480,H=270,TILE=16;
 const cvs=document.getElementById('game');
 cvs.width=W;cvs.height=H;
@@ -42,9 +39,6 @@ const rndi=(a,b)=>Math.floor(rnd(a,b+1));
 const pick=a=>a[Math.floor(Math.random()*a.length)];
 const dist2=(x1,y1,x2,y2)=>{const dx=x1-x2,dy=y1-y2;return dx*dx+dy*dy;};
 
-/* ============================================================
-   AUDIO
-   ============================================================ */
 const audioSys=(function(){
   let ctxA=null,master=null,musicGain=null,sfxGain=null;
   let started=false,musicTimer=null,currentTrack=null;
@@ -191,6 +185,7 @@ const NET = {
 };
 
 let discoveryRoom=null, discoverySend=null, announceInterval=null;
+let pendingLevelStart=null;
 
 function genCode(){
   const c='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -201,7 +196,7 @@ function genCode(){
 function initRoom(code,isHost){
   NET.roomCode=code; NET.isHost=isHost;
   NET.room=joinRoom(TRYSTERO_CONFIG,'corridor-'+code);
-  NET.selfId=NET.room.selfId;
+  NET.selfId=trysteroSelfId;
   NET.hostId=isHost?NET.selfId:'';
   const [send,get]=NET.room.makeAction('game');
   NET.send=send;
@@ -258,14 +253,26 @@ function handleIncoming(data,peerId){
   }
   switch(data.t){
     case 'lobby': NET.lobbyPlayers=data.players; break;
-    case 'startGame': playCutscene(LEVELS[data.levelIndex].intro,()=>{ state='connecting'; }); break;
-    case 'levelStart': receiveLevelStart(data); break;
+    case 'startGame':
+      playCutscene(LEVELS[data.levelIndex].intro,()=>{
+        if(pendingLevelStart){ receiveLevelStart(pendingLevelStart); pendingLevelStart=null; }
+        else state='connecting';
+      });
+      break;
+    case 'levelStart':
+      if(state==='cutscene') pendingLevelStart=data; else receiveLevelStart(data);
+      break;
     case 'snap': applySnapshot(data); break;
     case 'levelClear': state='levelclear'; audioSys.stopMusic(); audioSys.sfx.levelClear(); break;
     case 'nextLevel':
       levelIndex=data.levelIndex;
       if(levelIndex>=LEVELS.length){ state='won'; }
-      else { playCutscene(LEVELS[levelIndex].intro,()=>{ state='connecting'; }); }
+      else {
+        playCutscene(LEVELS[levelIndex].intro,()=>{
+          if(pendingLevelStart){ receiveLevelStart(pendingLevelStart); pendingLevelStart=null; }
+          else state='connecting';
+        });
+      }
       break;
     case 'won': state='won'; break;
     case 'disband': cleanupNetwork(); state='menu'; updateMenuItems(); audioSys.startMusic('menu'); break;
@@ -362,14 +369,16 @@ function receiveLevelStart(msg){
   WORLD_W=MAP_W*TILE; WORLD_H=MAP_H*TILE;
   grid=new Uint8Array(msg.grid);
   props=msg.props; shadows=msg.shadows; rooms=msg.rooms;
-  exitDoor=msg.exitDoor; mode=msg.mode;
+  exitDoor=msg.exitDoor; mode=msg.mode||'mission';
   flowField=new Int32Array(MAP_W*MAP_H);
   flowQ=new Int32Array(MAP_W*MAP_H);
   zombies=[];hostages=[];bullets=[];particles=[];pickups=[];texts=[];
   boss=null;bossProjectiles=[];bossActive=false;bossDead=false;bossRoom=null;
   dynamicWalls=[];dynamicWallOriginals=[];
   bakeMap();
-  player={x:100,y:100,r:6,angle:0,hp:100,maxHp:100,speed:110,
+  let spx=100, spy=100;
+  if(rooms&&rooms.length>0){ const sp=randomFloorInRoom(rooms[0]); spx=sp.x; spy=sp.y; }
+  player={x:spx,y:spy,r:6,angle:0,hp:100,maxHp:100,speed:110,
     slots:[null,null,null],curSlot:-1,fireCd:0,reloading:0,invuln:0,
     moving:false,dashCd:0,dashT:0,dashAng:0,swingT:0,hasKnife:false,dmgMul:1};
   cam.x=0;cam.y=0;
@@ -379,7 +388,6 @@ function receiveLevelStart(msg){
 function applySnapshot(msg){
   for(const p of msg.players){
     if(p.id===NET.selfId){
-      player.x=p.x; player.y=p.y; player.angle=p.angle;
       player.hp=p.hp; player.maxHp=p.maxHp;
       player.curSlot=p.curSlot; player.slots=p.slots;
       player.dmgMul=p.dmgMul;
@@ -434,6 +442,7 @@ function cleanupNetwork(){
   if(NET.room){ try{ NET.room.leave(); }catch(e){} NET.room=null; }
   if(discoveryRoom){ try{ discoveryRoom.leave(); }catch(e){} discoveryRoom=null; }
   discoverySend=null;
+  pendingLevelStart=null;
   NET.active=false; NET.isHost=false; NET.peers={}; NET.remotePlayers={}; NET.send=null; NET.hostId=''; NET.selfId='';
   NET.pendingSounds=[];
 }
@@ -470,7 +479,6 @@ cvs.addEventListener('mousedown',e=>{
 });
 window.addEventListener('mouseup',e=>{ if(e.button===0) mouse.down=false; });
 cvs.addEventListener('contextmenu',e=>e.preventDefault());
-
 /* ============================================================
    WEAPONS / LEVELS / CUTSCENES
    ============================================================ */
@@ -496,7 +504,6 @@ const CUTSCENES={
   mid3:{scenes:['rooftop_saved','rooftop_saved','rooftop_saved','rooftop_saved'],lines:["Six ropes. Six free people.","\"Everyone. Follow me.\"","The helipad is close.","Move."]},
   outro3:{scenes:['heli','heli','heli','heli','heli'],lines:["The helicopter lifts.","The rooftop shrinks.","Mr. Truth sits in the corner and says nothing.","The mask doesn't come off.","CITY UNLOCKED — the streets are yours now."]}
 };
-
 /* ============================================================
    STATE
    ============================================================ */
@@ -519,7 +526,6 @@ let pauseSel=0,pauseSub='main',prevState='playing',settingsSel=0;
 const PAUSE_ITEMS=[{id:'resume',label:'RESUME'},{id:'map',label:'MAP'},{id:'inventory',label:'INVENTORY'},{id:'settings',label:'SETTINGS'},{id:'quit',label:'QUIT TO MENU'}];
 let screenShake=true,shopSel=0,shopOpen=null,baseSel=0,baseOpen=false;
 let cityCars=[],cityShops=[],cityBase=null,inCar=null,cityTime=0;
-
 /* ============================================================
    TILE HELPERS
    ============================================================ */
@@ -545,9 +551,8 @@ function moveEntity(e,dx,dy){
   if(canBeAt(e.x+dx,e.y,e.r)) e.x+=dx; else if(canBeAt(e.x+dx*0.4,e.y,e.r)) e.x+=dx*0.4;
   if(canBeAt(e.x,e.y+dy,e.r)) e.y+=dy; else if(canBeAt(e.x,e.y+dy*0.4,e.r)) e.y+=dy*0.4;
 }
-
 /* ============================================================
-   MAP GENERATION
+   MAP GENERATION (generateLevel, generateCity) — see original
    ============================================================ */
 function generateLevel(cfg){
   MAP_W=cfg.mapW; MAP_H=cfg.mapH; WORLD_W=MAP_W*TILE; WORLD_H=MAP_H*TILE;
@@ -627,7 +632,6 @@ function generateLevel(cfg){
   }
   return {startRoom,exitRoom};
 }
-
 function generateCity(){
   MAP_W=160; MAP_H=120; WORLD_W=MAP_W*TILE; WORLD_H=MAP_H*TILE;
   grid=new Uint8Array(MAP_W*MAP_H).fill(1);
@@ -681,7 +685,113 @@ function generateCity(){
   }
   return {startX:baseX,startY:baseY};
 }
+function randomFloorInRoom(r){
+  for(let i=0;i<90;i++){
+    const tx=rndi(r.x,r.x+r.w-1), ty=rndi(r.y,r.y+r.h-1);
+    if(!solidTile(tx,ty)&&!propSolidAtTile(tx,ty)) return {x:tx*TILE+TILE/2,y:ty*TILE+TILE/2};
+  }
+  return {x:(r.x+r.w/2)*TILE,y:(r.y+r.h/2)*TILE};
+}
+const SHIRTS=['#6b2f4a','#2f4a6b','#4a6b2f','#6b5f2f','#4a2f6b','#6b2f2f'];
+const HATS=['#ff5fa2','#5fe0ff','#ffd75f','#9d7bff','#7dff9d','#ff8a3d'];
+function spawnZombie(x,y,brute){
+  zombies.push({x,y,r:7,hp:brute?80:34,maxHp:brute?80:34,speed:brute?rnd(32,40):rnd(40,60),
+    angle:rnd(0,Math.PI*2),attackCd:0,chasing:false,alert:0,seed:rnd(0,10),
+    hat:pick(HATS),shirt:pick(SHIRTS),brute:!!brute,wanderT:0,wx:0,wy:0,hurt:0});
+}
+function spawnHostage(x,y,tied){
+  hostages.push({x,y,r:6,angle:rnd(0,Math.PI*2),
+    shirt:pick(['#ff5fa2','#5fe0ff','#ffd75f','#9d7bff','#7dff9d']),
+    seed:rnd(0,10),freed:false,tied:!!tied,hp:110,maxHp:110,hurt:0,panic:0});
+}
+function resetCommonState(){
+  zombies=[];hostages=[];bullets=[];particles=[];pickups=[];texts=[];
+  boss=null;bossProjectiles=[];bossActive=false;bossDead=false;
+  exitDoor=null;inCar=null;shopOpen=null;baseOpen=false;pendingCutscene=null;
+  flowField=new Int32Array(MAP_W*MAP_H); flowQ=new Int32Array(MAP_W*MAP_H); flowTimer=0;
+  gameTime=0;shake=0;hurtFlash=0;growlTimer=2;
+  stats.kills=0;stats.rescued=0;stats.bossKilled=false;
+}
+function spawnMission(cfg){
+  const zs=generateLevel(cfg);
+  mode='mission';
+  resetCommonState();
+  bakeMap();
+  const sp=randomFloorInRoom(zs.startRoom);
+  player={x:sp.x,y:sp.y,r:6,angle:0,hp:100+upgrades.maxHp*20,maxHp:100+upgrades.maxHp*20,
+    speed:110+upgrades.speed*11,slots:[null,null,null],curSlot:-1,
+    fireCd:0,reloading:0,invuln:0,moving:false,dashCd:0,dashT:0,dashAng:0,
+    swingT:0,hasKnife:false,dmgMul:1+upgrades.damage*0.1};
+  cam.x=clamp(player.x-W/2,0,WORLD_W-W);
+  cam.y=clamp(player.y-H/2,0,WORLD_H-H);
+  const ep=randomFloorInRoom(zs.exitRoom);
+  exitDoor={x:ep.x-14,y:ep.y-14,w:28,h:28,open:false,room:zs.exitRoom};
+  for(let i=1;i<rooms.length;i++){
+    const r=rooms[i];
+    const n=rndi(cfg.zPerRoom[0],cfg.zPerRoom[1]);
+    for(let k=0;k<n;k++){
+      const p=randomFloorInRoom(r);
+      if(dist2(p.x,p.y,player.x,player.y)<150*150) continue;
+      spawnZombie(p.x,p.y,Math.random()<cfg.brute);
+    }
+  }
+  const hRooms=rooms.slice(1).sort(()=>Math.random()-0.5);
+  for(let i=0;i<cfg.hostages&&i<hRooms.length;i++){
+    const p=randomFloorInRoom(hRooms[i]);
+    if(dist2(p.x,p.y,player.x,player.y)<110*110){
+      const p2=randomFloorInRoom(pick(rooms.slice(1)));
+      spawnHostage(p2.x,p2.y,cfg.tied);
+    } else spawnHostage(p.x,p.y,cfg.tied);
+  }
+  stats.totalH=hostages.length;
+  const placed=[];
+  function placePickup(type,sub){
+    for(let t=0;t<40;t++){
+      const r=pick(rooms.slice(1));
+      const p=randomFloorInRoom(r);
+      if(dist2(p.x,p.y,player.x,player.y)<70*70) continue;
+      let ok=true;
+      for(let i=0;i<placed.length;i++) if(dist2(placed[i].x,placed[i].y,p.x,p.y)<26*26) ok=false;
+      if(!ok) continue;
+      placed.push(p); pickups.push({x:p.x,y:p.y,type,sub,bob:rnd(0,6)}); return;
+    }
+  }
+  placePickup('gun','pistol'); placePickup('gun','pistol');
+  placePickup('gun','shotgun'); placePickup('gun','ak47');
+  placePickup('ammo','pistol'); placePickup('ammo','pistol');
+  placePickup('ammo','shotgun'); placePickup('ammo','ak47');
+  placePickup('health',null); placePickup('health',null);
+  if(cfg.tied){ placePickup('knife',null); placePickup('knife',null); }
+  if(cfg.boss&&bossRoom){
+    boss={x:(bossRoom.x+bossRoom.w/2)*TILE,y:(bossRoom.y+bossRoom.h/2)*TILE,
+      r:15,hp:cfg.bossHp,maxHp:cfg.bossHp,speed:34,angle:0,
+      attackCd:0,throwCd:2,spawnCd:4,hurt:0,seed:rnd(0,10)};
+  }
+  phase='clear'; levelCfg=cfg; state='playing'; mouse.down=false;
+  audioSys.startMusic(cfg.music||'party');
+  if(NET.isHost) broadcastLevelStart();
+}
 
+function spawnCity(){
+  mode='city';
+  const start=generateCity();
+  resetCommonState();
+  bakeMap();
+  player={x:start.startX,y:start.startY,r:6,angle:0,hp:100+upgrades.maxHp*20,maxHp:100+upgrades.maxHp*20,
+    speed:110+upgrades.speed*11,slots:[null,null,null],curSlot:-1,
+    fireCd:0,reloading:0,invuln:0,moving:false,dashCd:0,dashT:0,dashAng:0,
+    swingT:0,hasKnife:false,dmgMul:1+upgrades.damage*0.1};
+  cam.x=clamp(player.x-W/2,0,WORLD_W-W);
+  cam.y=clamp(player.y-H/2,0,WORLD_H-H);
+  for(let i=0;i<50;i++){
+    const tx=rndi(2,MAP_W-3), ty=rndi(2,MAP_H-3);
+    if(solidTile(tx,ty)) continue;
+    if(dist2(tx*TILE,ty*TILE,player.x,player.y)<120*120) continue;
+    spawnZombie(tx*TILE+8,ty*TILE+8,Math.random()<0.25);
+  }
+  phase='city'; levelCfg=null; state='playing'; cityTime=0; mouse.down=false;
+  audioSys.startMusic('city');
+}
 function bakeMap(){
   mapCanvas=document.createElement('canvas');
   mapCanvas.width=WORLD_W; mapCanvas.height=WORLD_H;
@@ -817,118 +927,8 @@ function computeFlow(){
     if(cy-1>=0){const n=c-MAP_W;if(flowField[n]===-1&&grid[n]===0){flowField[n]=cd+1;flowQ[tail++]=n;}}
   }
 }
-
-function randomFloorInRoom(r){
-  for(let i=0;i<90;i++){
-    const tx=rndi(r.x,r.x+r.w-1), ty=rndi(r.y,r.y+r.h-1);
-    if(!solidTile(tx,ty)&&!propSolidAtTile(tx,ty)) return {x:tx*TILE+TILE/2,y:ty*TILE+TILE/2};
-  }
-  return {x:(r.x+r.w/2)*TILE,y:(r.y+r.h/2)*TILE};
-}
-const SHIRTS=['#6b2f4a','#2f4a6b','#4a6b2f','#6b5f2f','#4a2f6b','#6b2f2f'];
-const HATS=['#ff5fa2','#5fe0ff','#ffd75f','#9d7bff','#7dff9d','#ff8a3d'];
-function spawnZombie(x,y,brute){
-  zombies.push({x,y,r:7,hp:brute?80:34,maxHp:brute?80:34,speed:brute?rnd(32,40):rnd(40,60),
-    angle:rnd(0,Math.PI*2),attackCd:0,chasing:false,alert:0,seed:rnd(0,10),
-    hat:pick(HATS),shirt:pick(SHIRTS),brute:!!brute,wanderT:0,wx:0,wy:0,hurt:0});
-}
-function spawnHostage(x,y,tied){
-  hostages.push({x,y,r:6,angle:rnd(0,Math.PI*2),
-    shirt:pick(['#ff5fa2','#5fe0ff','#ffd75f','#9d7bff','#7dff9d']),
-    seed:rnd(0,10),freed:false,tied:!!tied,hp:110,maxHp:110,hurt:0,panic:0});
-}
-function resetCommonState(){
-  zombies=[];hostages=[];bullets=[];particles=[];pickups=[];texts=[];
-  boss=null;bossProjectiles=[];bossActive=false;bossDead=false;
-  exitDoor=null;inCar=null;shopOpen=null;baseOpen=false;pendingCutscene=null;
-  flowField=new Int32Array(MAP_W*MAP_H); flowQ=new Int32Array(MAP_W*MAP_H); flowTimer=0;
-  gameTime=0;shake=0;hurtFlash=0;growlTimer=2;
-  stats.kills=0;stats.rescued=0;stats.bossKilled=false;
-}
-
-function spawnMission(cfg){
-  const zs=generateLevel(cfg);
-  mode='mission';
-  resetCommonState();
-  bakeMap();
-  const sp=randomFloorInRoom(zs.startRoom);
-  player={x:sp.x,y:sp.y,r:6,angle:0,hp:100+upgrades.maxHp*20,maxHp:100+upgrades.maxHp*20,
-    speed:110+upgrades.speed*11,slots:[null,null,null],curSlot:-1,
-    fireCd:0,reloading:0,invuln:0,moving:false,dashCd:0,dashT:0,dashAng:0,
-    swingT:0,hasKnife:false,dmgMul:1+upgrades.damage*0.1};
-  cam.x=clamp(player.x-W/2,0,WORLD_W-W);
-  cam.y=clamp(player.y-H/2,0,WORLD_H-H);
-  const ep=randomFloorInRoom(zs.exitRoom);
-  exitDoor={x:ep.x-14,y:ep.y-14,w:28,h:28,open:false,room:zs.exitRoom};
-  for(let i=1;i<rooms.length;i++){
-    const r=rooms[i];
-    const n=rndi(cfg.zPerRoom[0],cfg.zPerRoom[1]);
-    for(let k=0;k<n;k++){
-      const p=randomFloorInRoom(r);
-      if(dist2(p.x,p.y,player.x,player.y)<150*150) continue;
-      spawnZombie(p.x,p.y,Math.random()<cfg.brute);
-    }
-  }
-  const hRooms=rooms.slice(1).sort(()=>Math.random()-0.5);
-  for(let i=0;i<cfg.hostages&&i<hRooms.length;i++){
-    const p=randomFloorInRoom(hRooms[i]);
-    if(dist2(p.x,p.y,player.x,player.y)<110*110){
-      const p2=randomFloorInRoom(pick(rooms.slice(1)));
-      spawnHostage(p2.x,p2.y,cfg.tied);
-    } else spawnHostage(p.x,p.y,cfg.tied);
-  }
-  stats.totalH=hostages.length;
-  const placed=[];
-  function placePickup(type,sub){
-    for(let t=0;t<40;t++){
-      const r=pick(rooms.slice(1));
-      const p=randomFloorInRoom(r);
-      if(dist2(p.x,p.y,player.x,player.y)<70*70) continue;
-      let ok=true;
-      for(let i=0;i<placed.length;i++) if(dist2(placed[i].x,placed[i].y,p.x,p.y)<26*26) ok=false;
-      if(!ok) continue;
-      placed.push(p); pickups.push({x:p.x,y:p.y,type,sub,bob:rnd(0,6)}); return;
-    }
-  }
-  placePickup('gun','pistol'); placePickup('gun','pistol');
-  placePickup('gun','shotgun'); placePickup('gun','ak47');
-  placePickup('ammo','pistol'); placePickup('ammo','pistol');
-  placePickup('ammo','shotgun'); placePickup('ammo','ak47');
-  placePickup('health',null); placePickup('health',null);
-  if(cfg.tied){ placePickup('knife',null); placePickup('knife',null); }
-  if(cfg.boss&&bossRoom){
-    boss={x:(bossRoom.x+bossRoom.w/2)*TILE,y:(bossRoom.y+bossRoom.h/2)*TILE,
-      r:15,hp:cfg.bossHp,maxHp:cfg.bossHp,speed:34,angle:0,
-      attackCd:0,throwCd:2,spawnCd:4,hurt:0,seed:rnd(0,10)};
-  }
-  phase='clear'; levelCfg=cfg; state='playing'; mouse.down=false;
-  audioSys.startMusic(cfg.music||'party');
-  if(NET.isHost) broadcastLevelStart();
-}
-
-function spawnCity(){
-  mode='city';
-  const start=generateCity();
-  resetCommonState();
-  bakeMap();
-  player={x:start.startX,y:start.startY,r:6,angle:0,hp:100+upgrades.maxHp*20,maxHp:100+upgrades.maxHp*20,
-    speed:110+upgrades.speed*11,slots:[null,null,null],curSlot:-1,
-    fireCd:0,reloading:0,invuln:0,moving:false,dashCd:0,dashT:0,dashAng:0,
-    swingT:0,hasKnife:false,dmgMul:1+upgrades.damage*0.1};
-  cam.x=clamp(player.x-W/2,0,WORLD_W-W);
-  cam.y=clamp(player.y-H/2,0,WORLD_H-H);
-  for(let i=0;i<50;i++){
-    const tx=rndi(2,MAP_W-3), ty=rndi(2,MAP_H-3);
-    if(solidTile(tx,ty)) continue;
-    if(dist2(tx*TILE,ty*TILE,player.x,player.y)<120*120) continue;
-    spawnZombie(tx*TILE+8,ty*TILE+8,Math.random()<0.25);
-  }
-  phase='city'; levelCfg=null; state='playing'; cityTime=0; mouse.down=false;
-  audioSys.startMusic('city');
-}
-
 /* ============================================================
-   INPUT HANDLERS  (with lobby code fix)
+   INPUT HANDLERS
    ============================================================ */
 function onKeyPress(code){
   if(state==='loading') return;
@@ -944,8 +944,8 @@ function onKeyPress(code){
       else if(mpMenuSel===1){
         joinInput='';
         try { joinDiscovery(); } catch(e){ console.warn('Discovery failed',e); }
-        state='mpjoin';        // ← always transition
-        cvs.focus();           // ← force canvas focus
+        state='mpjoin';
+        cvs.focus();
       }
       else { state='menu'; updateMenuItems(); }
       return;
@@ -1164,7 +1164,6 @@ function onMouseDown(){
   if(state==='base'){ buyUpgrade(); return; }
 }
 
-/* --- Backup key handler for lobby code (belt and suspenders) --- */
 window.addEventListener('keydown', function(e){
   if(state!=='mpjoin') return;
   if(e.code==='Backspace'){ joinInput=joinInput.slice(0,-1); audioSys.sfx.uiClick(); e.preventDefault(); return; }
@@ -1195,9 +1194,8 @@ function updateMenuItems(){
 }
 
 function selectSlot(i){ if(player.slots[i]){ player.curSlot=i; player.reloading=0; player.fireCd=0.12; audioSys.sfx.uiClick(); } }
-
 /* ============================================================
-   PLAYER ACTIONS
+   PLAYER ACTIONS + SHOP + BASE + DAMAGE
    ============================================================ */
 function startReloadFor(p){
   if(p.curSlot<0) return;
@@ -1247,7 +1245,7 @@ function fireForPlayer(p){
   shake=Math.min(shake+w.kick,8);
   alertNearby(p.x,p.y,450);
 }
-function fire(){ fireForPlayer(player); }
+function fire(){ if(NET.active && !NET.isHost) return; fireForPlayer(player); }
 
 function alertNearby(x,y,rad){
   const r2=rad*rad;
@@ -1299,9 +1297,6 @@ function interact(){
   }
 }
 
-/* ============================================================
-   SHOP / BASE
-   ============================================================ */
 const SHOP_ITEMS=[
   {id:'ammo_pistol',label:'PISTOL AMMO',price:10,type:'ammo',sub:'pistol'},
   {id:'ammo_shotgun',label:'SHOTGUN AMMO',price:15,type:'ammo',sub:'shotgun'},
@@ -1342,9 +1337,6 @@ function buyUpgrade(){
   audioSys.sfx.buy();
 }
 
-/* ============================================================
-   DAMAGE
-   ============================================================ */
 function hurtZombie(z,dmg,dirX,dirY){
   z.hp-=dmg; z.hurt=0.12; z.chasing=true; z.alert=5;
   audioSys.sfx.hitZombie(); NET.pendingSounds.push({type:'hitZombie'});
@@ -1463,6 +1455,21 @@ function removeBossWalls(){
   dynamicWallOriginals=[]; dynamicWalls=[];
 }
 
+function findSlot(type){
+  for(let i=0;i<3;i++) if(player.slots[i]&&player.slots[i].type===type) return i;
+  return -1;
+}
+function giveGun(type){
+  const p=player;
+  const existing=findSlot(type);
+  if(existing>=0){ const g=p.slots[existing]; g.reserve=Math.min(WEAPONS[type].rmax,g.reserve+WEAPONS[type].mag*2);
+    p.curSlot=existing; p.reloading=0; p.fireCd=0.12; return; }
+  for(let i=0;i<3;i++){ if(!p.slots[i]){ p.slots[i]={type,mag:WEAPONS[type].mag,reserve:WEAPONS[type].mag*2};
+    p.curSlot=i; p.reloading=0; p.fireCd=0.12; return; } }
+  const i=p.curSlot>=0?p.curSlot:0;
+  p.slots[i]={type,mag:WEAPONS[type].mag,reserve:WEAPONS[type].mag*2};
+  p.curSlot=i; p.reloading=0; p.fireCd=0.12;
+}
 /* ============================================================
    UPDATE
    ============================================================ */
@@ -1505,6 +1512,7 @@ function update(dt){
       }
       hostSendSnapshot();
     } else {
+      updatePlayer(dt);
       if(performance.now()-NET.lastInput>33){ NET.lastInput=performance.now(); clientSendInput(); }
       updateCamera(dt);
       const wx=cam.x+mouse.x, wy=cam.y+mouse.y;
@@ -1775,21 +1783,6 @@ function updatePickups(dt){
     }
   }
 }
-function findSlot(type){
-  for(let i=0;i<3;i++) if(player.slots[i]&&player.slots[i].type===type) return i;
-  return -1;
-}
-function giveGun(type){
-  const p=player;
-  const existing=findSlot(type);
-  if(existing>=0){ const g=p.slots[existing]; g.reserve=Math.min(WEAPONS[type].rmax,g.reserve+WEAPONS[type].mag*2);
-    p.curSlot=existing; p.reloading=0; p.fireCd=0.12; return; }
-  for(let i=0;i<3;i++){ if(!p.slots[i]){ p.slots[i]={type,mag:WEAPONS[type].mag,reserve:WEAPONS[type].mag*2};
-    p.curSlot=i; p.reloading=0; p.fireCd=0.12; return; } }
-  const i=p.curSlot>=0?p.curSlot:0;
-  p.slots[i]={type,mag:WEAPONS[type].mag,reserve:WEAPONS[type].mag*2};
-  p.curSlot=i; p.reloading=0; p.fireCd=0.12;
-}
 
 /* ============================================================
    CUTSCENES
@@ -1812,7 +1805,6 @@ function updateCutscene(dt){
   if(cutscene.flash>0) cutscene.flash-=dt;
   if(cutscene.timer>3.0) advanceCutscene(false);
 }
-
 /* ============================================================
    RENDER HELPERS
    ============================================================ */
@@ -2021,7 +2013,6 @@ function renderHowTo(){
   text('BEAT ALL 3 MISSIONS TO UNLOCK THE CITY',W/2,214,'#ffd75f',8,'center');
   text('PRESS ESC TO RETURN',W/2,H-10,'#4a3a66',8,'center');
 }
-
 function renderCutscene(){
   if(!cutscene) return;
   const scene=cutscene.scenes?cutscene.scenes[cutscene.idx]:'club_arrive';
@@ -2037,7 +2028,6 @@ function renderCutscene(){
   text((cutscene.idx+1)+'/'+cutscene.lines.length,W-10,10,'#4a3a66',8,'right');
 }
 
-/* ---- Cutscene art ---- */
 function drawCutsceneScene(scene,t){
   if(scene.indexOf('club')===0) drawClubScene(scene,t);
   else if(scene.indexOf('basement')===0) drawBasementScene(scene,t);
@@ -2191,8 +2181,9 @@ function drawBossSprite(x,y,t){
   ctx.lineTo(x+8,y-66); ctx.lineTo(x+18,y-48); ctx.lineTo(x+28,y-66); ctx.lineTo(x+32,y-48);
   ctx.closePath(); ctx.fill();
 }
-
-/* ---- World render ---- */
+/* ============================================================
+   WORLD RENDER
+   ============================================================ */
 function renderWorld(){
   ctx.save();
   const shx=(shake>0&&screenShake)?Math.round(rnd(-shake,shake)):0;
@@ -2396,7 +2387,6 @@ function drawBoss(b){
   ctx.fillStyle='#3a0d1c'; ctx.fillRect(bx,by,bw,4);
   ctx.fillStyle='#ff2d55'; ctx.fillRect(bx,by,bw*clamp(b.hp/b.maxHp,0,1),4);
 }
-
 function renderMinimap(){
   const mmX=W-MINI_W-6, mmY=6;
   ctx.fillStyle='rgba(4,2,8,0.88)'; ctx.fillRect(mmX-2,mmY-2,MINI_W+4,MINI_H+4);
