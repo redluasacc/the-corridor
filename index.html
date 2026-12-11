@@ -173,7 +173,16 @@ const audioSys=(function(){
 /* ============================================================
    NETWORK — Trystero
    ============================================================ */
-const TRYSTERO_CONFIG = {appId:'the-corridor-mp-v4'};
+const TRYSTERO_CONFIG = {appId:'the-corridor-mp-v4', turnConfig:[
+  {urls:'turn:openrelay.metered.ca:80', username:'openrelayproject', credential:'openrelayproject'},
+  {urls:'turn:openrelay.metered.ca:443', username:'openrelayproject', credential:'openrelayproject'},
+  {urls:'turn:openrelay.metered.ca:443?transport=tcp', username:'openrelayproject', credential:'openrelayproject'}
+], relayUrls:[
+  'wss://mqtt.eclipseprojects.io/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://test.mosquitto.org:8081/mqtt',
+]};
 const DISCOVERY_ROOM = 'corridor-lobbies-v4';
 
 const NET = {
