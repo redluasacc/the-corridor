@@ -254,7 +254,7 @@ function initRoom(code,isHost){
           NET.peers[pe.id]=true;
           if(NET.isHost){
             if(!NET.remotePlayers[pe.id]){
-              NET.remotePlayers[pe.id]={ id:pe.id, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false };
+              NET.remotePlayers[pe.id]={ id:pe.id, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, moving:false, dashT:0, dashAng:0, swingT:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false, rx:100, ry:100, rangle:0 };
             }
           } else {
             if(pe.isHost) NET.hostId=pe.id;
@@ -289,7 +289,7 @@ function handleIncoming(data,peerId){
     NET.peers[pid]=true;
     if(NET.isHost){
       if(!NET.remotePlayers[pid]){
-        NET.remotePlayers[pid]={id:pid, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false};
+        NET.remotePlayers[pid]={id:pid, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, moving:false, dashT:0, dashAng:0, swingT:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false, rx:100, ry:100, rangle:0};
       }
       setTimeout(()=>{ if(NET.active){ netSend({t:'hostinfo',hostId:NET.selfId,roomCode:NET.roomCode}, pid); broadcastLobby(); if(state==='playing') sendLevelStartTo(pid); } }, 50);
     } else {
@@ -314,6 +314,7 @@ function handleIncoming(data,peerId){
       rp.x=data.x; rp.y=data.y; rp.angle=data.angle;
       rp.hp=data.hp; rp.maxHp=data.maxHp;
       rp.curSlot=data.curSlot; rp.slots=data.slots; rp.dmgMul=data.dmgMul;
+      rp.moving=!!data.moving; rp.dashT=data.dashT||0; rp.dashAng=data.dashAng||0; rp.swingT=data.swingT||0; rp.invuln=data.invuln||0;
       if(data.keys && data.keys.KeyR && !rp._prevR) startReloadFor(rp);
       rp._prevR = !!(data.keys && data.keys.KeyR);
       rp.firing=!!data.firing;
@@ -396,13 +397,17 @@ function hostSendSnapshot(){
     id:NET.selfId, x:player.x, y:player.y, angle:player.angle,
     hp:player.hp, maxHp:player.maxHp,
     curSlot:player.curSlot, slots:player.slots, dmgMul:player.dmgMul,
-    fireCd:player.fireCd, reloading:player.reloading, name:'HOST'
+    fireCd:player.fireCd, reloading:player.reloading,
+    moving:player.moving, dashT:player.dashT, dashAng:player.dashAng, swingT:player.swingT, invuln:player.invuln,
+    name:'HOST'
   }];
   for(const id in NET.remotePlayers){
     const rp=NET.remotePlayers[id];
     players.push({id, x:rp.x, y:rp.y, angle:rp.angle, hp:rp.hp, maxHp:rp.maxHp,
       curSlot:rp.curSlot, slots:rp.slots, dmgMul:rp.dmgMul,
-      fireCd:rp.fireCd, reloading:rp.reloading, name:rp.name});
+      fireCd:rp.fireCd, reloading:rp.reloading,
+      moving:rp.moving, dashT:rp.dashT, dashAng:rp.dashAng, swingT:rp.swingT, invuln:rp.invuln,
+      name:rp.name});
   }
   const sounds=NET.pendingSounds.splice(0);
   broadcast({
@@ -425,6 +430,7 @@ function clientSendInput(){
     x:player.x, y:player.y, angle,
     hp:player.hp, maxHp:player.maxHp,
     curSlot:player.curSlot, slots:player.slots, dmgMul:player.dmgMul,
+    moving:player.moving, dashT:player.dashT, dashAng:player.dashAng, swingT:player.swingT, invuln:player.invuln,
     firing:mouse.down,
     keys:{KeyR:!!keys.KeyR}
   });
@@ -448,6 +454,7 @@ function receiveLevelStart(msg){
     slots:[null,null,null],curSlot:-1,fireCd:0,reloading:0,invuln:0,
     moving:false,dashCd:0,dashT:0,dashAng:0,swingT:0,hasKnife:false,dmgMul:1};
   cam.x=0;cam.y=0;
+  for(const id in NET.remotePlayers){ const rp=NET.remotePlayers[id]; rp.x=100; rp.y=100; rp.rx=100; rp.ry=100; rp.rangle=0; rp.moving=false; rp.dashT=0; rp.swingT=0; }
   state='playing';
   audioSys.startMusic(levelCfg.music||'party');
 }
@@ -459,7 +466,7 @@ function applySnapshot(msg){
       player.dmgMul=p.dmgMul;
       player.fireCd=p.fireCd||0; player.reloading=p.reloading||0;
     } else {
-      if(!NET.remotePlayers[p.id]) NET.remotePlayers[p.id]={r:6,speed:110,name:p.name||'P'};
+      if(!NET.remotePlayers[p.id]) NET.remotePlayers[p.id]={r:6,speed:110,name:p.name||'P',rx:p.x,ry:p.y,rangle:p.angle||0};
       Object.assign(NET.remotePlayers[p.id],p);
     }
   }
@@ -1571,6 +1578,8 @@ function update(dt){
       for(const id in NET.remotePlayers){
         const rp=NET.remotePlayers[id];
         if(rp.invuln>0) rp.invuln-=dt;
+        if(rp.dashT>0) rp.dashT-=dt;
+        if(rp.swingT>0) rp.swingT-=dt;
         if(rp.fireCd>0) rp.fireCd-=dt;
         if(rp.reloading>0){
           rp.reloading-=dt;
@@ -1583,13 +1592,21 @@ function update(dt){
         if(rp.firing&&rp.fireCd<=0&&rp.reloading<=0) fireForPlayer(rp);
       }
       NET._snapT=(NET._snapT||0)+dt;
-      if(NET._snapT>=0.033){ NET._snapT=0; hostSendSnapshot(); }
+      if(NET._snapT>=0.025){ NET._snapT=0; hostSendSnapshot(); }
     } else {
       updatePlayer(dt);
-      if(performance.now()-NET.lastInput>33){ NET.lastInput=performance.now(); clientSendInput(); }
+      if(performance.now()-NET.lastInput>20){ NET.lastInput=performance.now(); clientSendInput(); }
       updateCamera(dt);
       const wx=cam.x+mouse.x, wy=cam.y+mouse.y;
       player.angle=Math.atan2(wy-player.y,wx-player.x);
+    }
+    const _ik=Math.min(1,dt*18);
+    for(const _id in NET.remotePlayers){
+      const _rp=NET.remotePlayers[_id];
+      if(_rp.rx===undefined){ _rp.rx=_rp.x; _rp.ry=_rp.y; _rp.rangle=_rp.angle||0; }
+      _rp.rx += (_rp.x-_rp.rx)*_ik;
+      _rp.ry += (_rp.y-_rp.ry)*_ik;
+      let _da=(_rp.angle||0)-_rp.rangle; while(_da>Math.PI)_da-=Math.PI*2; while(_da<-Math.PI)_da+=Math.PI*2; _rp.rangle += _da*_ik;
     }
     return;
   }
@@ -2338,14 +2355,22 @@ function renderWorld(){
 }
 
 function drawRemotePlayer(p){
-  const bob=Math.sin(gameTime*15)*0.9;
-  ctx.save(); ctx.translate(p.x,p.y+bob*0.4);
+  const rx=(p.rx!==undefined?p.rx:p.x), ry=(p.ry!==undefined?p.ry:p.y), ra=(p.rangle!==undefined?p.rangle:(p.angle||0));
+  const bob=p.moving?Math.sin(gameTime*15)*0.9:Math.sin(gameTime*3)*0.4;
+  ctx.save(); ctx.translate(rx,ry+bob*0.4);
+  if(p.invuln>0&&Math.floor(gameTime*24)%2===0){ ctx.globalAlpha=0.35; }
   ctx.fillStyle='rgba(0,0,0,0.42)'; ctx.beginPath(); ctx.ellipse(0,3,8,5,0,0,Math.PI*2); ctx.fill();
-  ctx.rotate(p.angle||0);
+  ctx.rotate(ra);
   ctx.fillStyle='#2a2038'; ctx.fillRect(-6,-5,10,10);
   ctx.fillStyle='#3d2a52'; ctx.fillRect(-6,-5,4,10);
   ctx.fillStyle='#171c2b'; ctx.fillRect(0,-6,6,3); ctx.fillRect(0,3,6,3);
-  if(p.curSlot>=0&&p.slots&&p.slots[p.curSlot]){
+  if(p.curSlot<0){
+    ctx.save(); if(p.swingT>0) ctx.rotate(-0.9+(1-p.swingT/0.18)*1.8);
+    ctx.fillStyle='#4a3320'; ctx.fillRect(3,-1,10,2);
+    ctx.fillStyle='#9aa6b4'; ctx.beginPath();
+    ctx.moveTo(12,-5); ctx.lineTo(18,-1); ctx.lineTo(18,1); ctx.lineTo(12,5); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  } else if(p.curSlot>=0&&p.slots&&p.slots[p.curSlot]){
     const g=p.slots[p.curSlot]; ctx.fillStyle='#0e1018';
     if(g.type==='shotgun'||g.type==='ak47') ctx.fillRect(4,-1.5,11,3);
     else ctx.fillRect(4,-1,6,2);
@@ -2355,11 +2380,12 @@ function drawRemotePlayer(p){
   }
   ctx.fillStyle='#e8b8a0'; ctx.beginPath(); ctx.arc(0,0,4.6,0,Math.PI*2); ctx.fill();
   ctx.fillStyle='#1a0912'; ctx.fillRect(1.5,-3.0,2.0,2.0); ctx.fillRect(1.5,1.0,2.0,2.0);
+  ctx.globalAlpha=1;
   ctx.restore();
-  if(p.name) text(p.name,p.x,p.y-14,'#c9a6ff',6,'center');
+  if(p.name) text(p.name,rx,ry-14,'#c9a6ff',6,'center');
   if(p.hp!==undefined&&p.maxHp&&p.hp<p.maxHp){
-    ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(p.x-7,p.y+10,14,2);
-    ctx.fillStyle='#7dff9d'; ctx.fillRect(p.x-7,p.y+10,14*(p.hp/p.maxHp),2);
+    ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(rx-7,ry+10,14,2);
+    ctx.fillStyle='#7dff9d'; ctx.fillRect(rx-7,ry+10,14*(p.hp/p.maxHp),2);
   }
 }
 function drawCarSprite(c){

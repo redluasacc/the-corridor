@@ -4,6 +4,10 @@ import hashlib
 import base64
 import struct
 import os
+import time
+
+def log(msg):
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 PORT = int(os.environ.get("PORT", "8765"))
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -152,6 +156,7 @@ async def handle_conn(reader, writer):
     cid = make_id()
     conns[writer] = {"room": room, "id": cid, "isHost": False}
     rooms.setdefault(room, {})[writer] = cid
+    log(f"connect {cid} room={room} peers={len(rooms[room])}")
 
     # notify existing peers to new client
     existing = [{"id": conns[w]["id"], "isHost": conns[w]["isHost"]} for w in rooms[room] if w is not writer]
@@ -185,11 +190,8 @@ async def handle_conn(reader, writer):
             if msg.get("t") == "join":
                 if msg.get("isHost"):
                     info["isHost"] = True
-                    # first host claims host; mark
-                    # broadcast updated peerJoin? not needed
-                # broadcast peerJoin with isHost to others (already sent false) -> send correction
+                log(f"join {cid} room={room} isHost={bool(msg.get('isHost'))}")
                 await broadcast_room(room, {"t": "peerJoin", "from": cid, "id": cid, "isHost": bool(msg.get("isHost"))}, exclude=writer)
-                # remove self echo by not relying on it; client ignores self
                 continue
 
             # routing: if msg has 'to', send only to that peer; else broadcast to room (excluding sender)
@@ -210,12 +212,13 @@ async def handle_conn(reader, writer):
             else:
                 await broadcast_room(room, msg, exclude=writer)
     except Exception as e:
-        print("conn error:", e)
+        log(f"conn error: {e}")
     finally:
         info = conns.pop(writer, None)
         if info:
             room = info["room"]
             cid = info["id"]
+            log(f"disconnect {cid} room={room}")
             if room in rooms and writer in rooms[room]:
                 del rooms[room][writer]
             if not rooms.get(room):
@@ -230,8 +233,7 @@ async def handle_conn(reader, writer):
 
 async def main():
     server = await asyncio.start_server(handle_conn, HOST, PORT)
-    print(f"THE CORRIDOR relay server listening on {HOST}:{PORT}")
-    print("Expose this port via ngrok/cloudflared for internet play.")
+    log(f"THE CORRIDOR relay server listening on {HOST}:{PORT}")
     async with server:
         await server.serve_forever()
 
