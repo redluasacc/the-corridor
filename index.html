@@ -271,7 +271,7 @@ function initRoom(code,isHost){
     console.warn('ws close', ev.code, ev.reason);
     if(NET.active){ cleanupNetwork(); if(!isHost){ state='menu'; try{ updateMenuItems(); }catch(e){} audioSys.startMusic('menu'); } }
   };
-  ws.onerror = (e) => { console.warn('ws error', e); NET.error='ws-error'; };
+  ws.onerror = (e) => { console.warn('ws error', e); if(NET.ws===ws) NET.error='ws-error'; };
 }
 
 function sendLevelStartTo(peerId){
@@ -507,6 +507,7 @@ function announceLobby(){
 }
 function cleanupNetwork(){
   if(announceInterval){ clearInterval(announceInterval); announceInterval=null; }
+  NET.error='';
   if(NET.ws){ try{ NET.ws.close(); }catch(e){} NET.ws=null; }
   pendingLevelStart=null;
   NET.active=false; NET.isHost=false; NET.peers={}; NET.remotePlayers={}; NET.send=null; NET.hostId=''; NET.selfId='';
