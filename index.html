@@ -220,8 +220,8 @@ function genCode(){
 
 function netSend(msg, target){
   if(!NET.ws || NET.ws.readyState!==1) return;
-  const out = (typeof msg==='object' && msg!==null) ? Object.assign({}, msg) : msg;
-  if(target) { if(typeof out==='object') out.to = target; }
+  let out = msg;
+  if(target && typeof msg==='object' && msg!==null){ out = Object.assign({}, msg); out.to = target; }
   try { NET.ws.send(JSON.stringify(out)); } catch(e){ console.warn('netSend failed',e); }
 }
 function initRoom(code,isHost){
@@ -232,7 +232,7 @@ function initRoom(code,isHost){
   let base = (WS_SERVER||'ws://localhost:8765').replace(/\/$/,'');
   if(base.startsWith('https://')) base = 'wss://' + base.slice(8);
   else if(base.startsWith('http://')) base = 'ws://' + base.slice(7);
-  const url = base + '/?room=' + encodeURIComponent(code);
+  const url = base + '/?room=' + encodeURIComponent(code) + (isHost ? '&host=1' : '');
   const ws = new WebSocket(url);
   NET.ws=ws;
   NET.send = netSend;
@@ -465,6 +465,7 @@ function applySnapshot(msg){
       player.curSlot=p.curSlot; player.slots=p.slots;
       player.dmgMul=p.dmgMul;
       player.fireCd=p.fireCd||0; player.reloading=p.reloading||0;
+      player.swingT=p.swingT||0; player.invuln=p.invuln||0;
     } else {
       if(!NET.remotePlayers[p.id]) NET.remotePlayers[p.id]={r:6,speed:110,name:p.name||'P',rx:p.x,ry:p.y,rangle:p.angle||0};
       Object.assign(NET.remotePlayers[p.id],p);
@@ -1592,7 +1593,7 @@ function update(dt){
         if(rp.firing&&rp.fireCd<=0&&rp.reloading<=0) fireForPlayer(rp);
       }
       NET._snapT=(NET._snapT||0)+dt;
-      if(NET._snapT>=0.025){ NET._snapT=0; hostSendSnapshot(); }
+      if(NET._snapT>=0.05){ NET._snapT=0; hostSendSnapshot(); }
     } else {
       updatePlayer(dt);
       if(performance.now()-NET.lastInput>20){ NET.lastInput=performance.now(); clientSendInput(); }
@@ -1607,6 +1608,10 @@ function update(dt){
       _rp.rx += (_rp.x-_rp.rx)*_ik;
       _rp.ry += (_rp.y-_rp.ry)*_ik;
       let _da=(_rp.angle||0)-_rp.rangle; while(_da>Math.PI)_da-=Math.PI*2; while(_da<-Math.PI)_da+=Math.PI*2; _rp.rangle += _da*_ik;
+      if(_rp.swingT>0) _rp.swingT=Math.max(0,_rp.swingT-dt);
+      if(_rp.dashT>0) _rp.dashT=Math.max(0,_rp.dashT-dt);
+      if(_rp.invuln>0) _rp.invuln=Math.max(0,_rp.invuln-dt);
+      if(_rp.fireCd>0) _rp.fireCd=Math.max(0,_rp.fireCd-dt);
     }
     return;
   }

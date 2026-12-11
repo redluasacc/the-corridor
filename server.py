@@ -108,6 +108,10 @@ async def send_json(writer, obj):
     await writer.drain()
 
 
+async def _drain_targets(targets):
+    await asyncio.gather(*[safe_drain(w) for w in targets], return_exceptions=True)
+
+
 async def broadcast_room(room, obj, exclude=None):
     frame = encode_text_frame(json.dumps(obj, separators=(",", ":")))
     targets = [w for w in list(rooms.get(room, {}).keys()) if w is not exclude and w in conns]
@@ -116,7 +120,13 @@ async def broadcast_room(room, obj, exclude=None):
             w.write(frame)
         except Exception:
             pass
-    await asyncio.gather(*[safe_drain(w) for w in targets], return_exceptions=True)
+    # Do not await drains here: awaiting a slow client blocks the sender's
+    # message loop and causes large lag/backlog. Drain in the background.
+    if targets:
+        try:
+            asyncio.create_task(_drain_targets(targets))
+        except RuntimeError:
+            pass
 
 
 async def safe_drain(w):
@@ -133,11 +143,14 @@ async def handle_conn(reader, writer):
         return
     # parse room from path /?room=CODE or /room/CODE
     room = None
+    is_host = False
     if "?" in path:
         qs = path.split("?", 1)[1]
         for part in qs.split("&"):
             if part.startswith("room="):
                 room = part[5:]
+            elif part.startswith("host="):
+                is_host = part[5:] in ("1", "true", "yes")
     if room is None:
         # path /room/CODE
         p = path.strip("/")
@@ -154,7 +167,7 @@ async def handle_conn(reader, writer):
     except Exception:
         pass
     cid = make_id()
-    conns[writer] = {"room": room, "id": cid, "isHost": False}
+    conns[writer] = {"room": room, "id": cid, "isHost": is_host}
     rooms.setdefault(room, {})[writer] = cid
     log(f"connect {cid} room={room} peers={len(rooms[room])}")
 
@@ -232,7 +245,7 @@ async def handle_conn(reader, writer):
 
 
 async def main():
-    server = await asyncio.start_server(handle_conn, HOST, PORT)
+    server = await asyncio.start_server(handle_conn, HOST, PORT, limit=1 << 20)
     log(f"THE CORRIDOR relay server listening on {HOST}:{PORT}")
     async with server:
         await server.serve_forever()
