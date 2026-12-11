@@ -17,17 +17,20 @@
 const _qp = new URLSearchParams(location.search);
 let WS_SERVER = _qp.get('server') || localStorage.getItem('wsServer') || 'ws://localhost:8765';
 
-(async function loadSiteConfig(){
-  try {
-    const r = await fetch('./site.json', {cache:'no-store'});
-    if(!r.ok) return;
+// Load tunnel URL before the game starts (top-level await is allowed in modules).
+try {
+  const ac = new AbortController();
+  const to = setTimeout(()=>ac.abort(), 5000);
+  const r = await fetch('./site.json', {cache:'no-store', signal: ac.signal});
+  clearTimeout(to);
+  if(r.ok){
     const j = await r.json();
     if(j && typeof j.url === 'string' && j.url.trim()){
       WS_SERVER = j.url.trim();
       try { localStorage.setItem('wsServer', WS_SERVER); } catch(e){}
     }
-  } catch(e){ console.warn('site.json load failed', e); }
-})();
+  }
+} catch(e){ console.warn('site.json load failed', e); }
 
 (function(){
 'use strict';
@@ -234,11 +237,13 @@ function initRoom(code,isHost){
   NET.ws=ws;
   NET.send = netSend;
   ws.onopen = () => {
+    console.log('ws open', url);
     try { ws.send(JSON.stringify({t:'join', name: isHost?'HOST':'P', isHost:!!isHost})); } catch(e){ console.warn('join send failed',e); }
   };
   ws.onmessage = (ev) => {
     let data; try { data = JSON.parse(ev.data); } catch(e){ return; }
     if(data.t==='joined'){
+      console.log('ws joined', data.id);
       NET.active=true;
       NET.selfId=data.id;
       if(isHost){ NET.hostId=data.id; NET.peers[data.id]=true; }
@@ -262,10 +267,11 @@ function initRoom(code,isHost){
     }
     handleIncoming(data, data.from || data.id);
   };
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
+    console.warn('ws close', ev.code, ev.reason);
     if(NET.active){ cleanupNetwork(); if(!isHost){ state='menu'; try{ updateMenuItems(); }catch(e){} audioSys.startMusic('menu'); } }
   };
-  ws.onerror = (e) => { console.warn('ws error', e); };
+  ws.onerror = (e) => { console.warn('ws error', e); NET.error='ws-error'; };
 }
 
 function sendLevelStartTo(peerId){
