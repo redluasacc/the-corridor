@@ -295,7 +295,7 @@ function connectRoom(code,isHost){
           NET.peers[pe.id]=true;
           if(NET.isHost){
             if(!NET.remotePlayers[pe.id]){
-              NET.remotePlayers[pe.id]={ id:pe.id, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, moving:false, dashT:0, dashAng:0, swingT:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false, rx:100, ry:100, rangle:0, buf:[] };
+              NET.remotePlayers[pe.id]={ id:pe.id, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, moving:false, dashT:0, dashAng:0, swingT:0,downed:false,downedT:0,name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false, rx:100, ry:100, rangle:0, buf:[] };
             }
           } else {
             if(pe.isHost) NET.hostId=pe.id;
@@ -343,11 +343,11 @@ function connectRoom(code,isHost){
 
 function sendLevelStartTo(peerId){
   if(!NET.isHost) return;
-  NET.send({t:'levelStart',levelIndex,cfg:levelCfg,MAP_W,MAP_H,grid:Array.from(grid),props,shadows,rooms,exitDoor,mode,spawns:mode==='pvp'?PVP.spawns:null,pvpScores:mode==='pvp'?PVP.scores:null,pvpTarget:PVP.target},peerId);
+  NET.send({t:'levelStart',levelIndex,cfg:levelCfg,MAP_W,MAP_H,grid:Array.from(grid),props,shadows,rooms,exitDoor,mode,spawns:mode==='pvp'?PVP.spawns:null,pvpScores:mode==='pvp'?PVP.scores:null,pvpTarget:PVP.target,pvpTeamMode:mode==='pvp'?PVP.teamMode:false},peerId);
 }
 function broadcastLevelStart(){
   if(!NET.isHost) return;
-  broadcast({t:'levelStart',levelIndex,cfg:levelCfg,MAP_W,MAP_H,grid:Array.from(grid),props,shadows,rooms,exitDoor,mode,spawns:mode==='pvp'?PVP.spawns:null,pvpScores:mode==='pvp'?PVP.scores:null,pvpTarget:PVP.target});
+  broadcast({t:'levelStart',levelIndex,cfg:levelCfg,MAP_W,MAP_H,grid:Array.from(grid),props,shadows,rooms,exitDoor,mode,spawns:mode==='pvp'?PVP.spawns:null,pvpScores:mode==='pvp'?PVP.scores:null,pvpTarget:PVP.target,pvpTeamMode:mode==='pvp'?PVP.teamMode:false});
 }
 function handleIncoming(data,peerId){
   if(!peerId) peerId=data.from||data.id;
@@ -356,7 +356,7 @@ function handleIncoming(data,peerId){
     NET.peers[pid]=true;
     if(NET.isHost){
       if(!NET.remotePlayers[pid]){
-        NET.remotePlayers[pid]={id:pid, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, moving:false, dashT:0, dashAng:0, swingT:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false, rx:100, ry:100, rangle:0, buf:[]};
+        NET.remotePlayers[pid]={id:pid, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, moving:false, dashT:0, dashAng:0, swingT:0,downed:false,downedT:0,name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false, rx:100, ry:100, rangle:0, buf:[]};
       }
       if(mode==='pvp'&&rooms.length){ PVP.spawns=PVP.spawns||{}; if(!PVP.spawns[pid]){ const q=randomFloorInRoom(pick(rooms)); PVP.spawns[pid]={x:Math.round(q.x),y:Math.round(q.y)}; } PVP.scores[pid]=PVP.scores[pid]||0; }
       setTimeout(()=>{ if(NET.active){ netSend({t:'hostinfo',hostId:NET.selfId,roomCode:NET.roomCode}, pid); broadcastLobby(); if(state==='playing') sendLevelStartTo(pid); } }, 50);
@@ -381,7 +381,8 @@ function handleIncoming(data,peerId){
       const rp=NET.remotePlayers[peerId]; if(!rp) return;
       rp.x=data.x; rp.y=data.y; rp.angle=data.angle;
       rp.maxHp=data.maxHp;
-      if(!rp._hpLock||performance.now()>rp._hpLock) rp.hp=data.hp;
+      rp.downed=!!data.downed; rp.downedT=data.downedT||0;
+      if(!rp._hpLock||performance.now()>rp._hpLock) rp.hp=data.downed?0:data.hp;
       rp.curSlot=data.curSlot;
       if(!rp._slotsLock||performance.now()>rp._slotsLock){ rp.slots=data.slots; rp.dmgMul=data.dmgMul; }
       rp.moving=!!data.moving; rp.dashT=data.dashT||0; rp.dashAng=data.dashAng||0; rp.swingT=data.swingT||0; rp.invuln=data.invuln||0;
@@ -440,6 +441,7 @@ function handleIncoming(data,peerId){
     case 'pvpRespawn': { const sp=PVP.spawns&&PVP.spawns[NET.selfId]; if(sp){ player.x=sp.x; player.y=sp.y; } player.hp=player.maxHp; player.invuln=1.6; break; }
     case 'pvpEnd': PVP.winner=data.winner; state='pvpwin'; audioSys.stopMusic(); break;
     case 'disband': cleanupNetwork(); state='menu'; updateMenuItems(); audioSys.startMusic('menu'); break;
+    case 'dead': state='dead'; audioSys.sfx.playerDeath(); audioSys.stopMusic(); break;
   }
 }
 function broadcast(msg){ if(NET.send) NET.send(msg); }
@@ -517,7 +519,7 @@ function startArena(){
   resetCommonState();
   levelStartT=performance.now();
   bakeMap();
-  PVP.on=true; PVP.winner=null; PVP.scores={}; PVP.spawns={};
+  PVP.on=true; PVP.winner=null; PVP.scores={}; PVP.spawns={}; PVP.teams={};
   const ids=[NET.selfId].concat(Object.keys(NET.remotePlayers));
   const shuffled=rooms.slice().sort(()=>Math.random()-0.5);
   for(let i=0;i<ids.length;i++){
@@ -525,11 +527,12 @@ function startArena(){
     const q=randomFloorInRoom(r);
     PVP.spawns[ids[i]]={x:Math.round(q.x),y:Math.round(q.y)};
   }
+  if(PVP.teamMode){ const ids2=[NET.selfId].concat(Object.keys(NET.remotePlayers)); ids2.forEach((id,i)=>{ PVP.teams[id]=i%2; }); }
   const me=PVP.spawns[NET.selfId]||{x:100,y:100};
   player={x:me.x,y:me.y,r:6,angle:0,hp:100,maxHp:100,speed:118,
     slots:[{type:'pistol',mag:WEAPONS.pistol.mag,reserve:36}],curSlot:0,
     fireCd:0,reloading:0,invuln:2,moving:false,dashCd:0,dashT:0,dashAng:0,
-    swingT:0,hasKnife:false,dmgMul:1};
+    swingT:0,hasKnife:false,downed:false,downedT:0,dmgMul:1};
   for(const id in NET.remotePlayers){
     const rp=NET.remotePlayers[id], sp=PVP.spawns[id];
     if(sp){ rp.x=sp.x; rp.y=sp.y; rp.rx=sp.x; rp.ry=sp.y; }
@@ -582,7 +585,7 @@ function hostSendSnapshot(){
   const near=(x,y)=>{ for(let i=0;i<eye.length;i++){ const dx=x-eye[i].x, dy=y-eye[i].y; if(dx*dx+dy*dy<520*520) return true; } return false; };
   broadcast({
     t:'snap', players,
-    zombies:zombies.filter(z=>z.hp>0&&near(z.x,z.y)).map(z=>({x:rd(z.x),y:rd(z.y),angle:+(z.angle||0).toFixed(2),hp:rd(z.hp),maxHp:z.maxHp,brute:z.brute,hat:z.hat,shirt:z.shirt,hurt:+(z.hurt||0).toFixed(2)})),
+    zombies:zombies.filter(z=>z.hp>0&&near(z.x,z.y)).map(z=>({x:rd(z.x),y:rd(z.y),angle:+(z.angle||0).toFixed(2),hp:rd(z.hp),maxHp:z.maxHp,brute:z.brute,type:z.type,hat:z.hat,shirt:z.shirt,hurt:+(z.hurt||0).toFixed(2)})),
     hostages:hostages.map(h=>({x:rd(h.x),y:rd(h.y),angle:+(h.angle||0).toFixed(2),freed:h.freed,tied:h.tied,hp:rd(h.hp),maxHp:h.maxHp,dead:h.dead,shirt:h.shirt,seed:h.seed})),
     boss:boss?{x:rd(boss.x),y:rd(boss.y),angle:+(boss.angle||0).toFixed(2),hp:rd(boss.hp),maxHp:boss.maxHp}:null,
     bossActive,
@@ -603,7 +606,7 @@ function clientSendInput(){
   NET.send({
     t:'state',
     x:Math.round(player.x), y:Math.round(player.y), angle:+angle.toFixed(2),
-    hp:Math.round(player.hp), maxHp:player.maxHp,
+    hp:Math.round(player.hp), maxHp:player.maxHp, downed:player.downed, downedT:+player.downedT.toFixed(1),
     curSlot:player.curSlot, slots:player.slots, dmgMul:player.dmgMul,
     moving:player.moving, dashT:+player.dashT.toFixed(2), dashAng:+player.dashAng.toFixed(2), swingT:+player.swingT.toFixed(2), invuln:+player.invuln.toFixed(2),
     firing:firing,
@@ -619,7 +622,7 @@ function receiveLevelStart(msg){
   exitDoor=msg.exitDoor; mode=msg.mode||'mission';
   flowField=new Int32Array(MAP_W*MAP_H);
   flowQ=new Int32Array(MAP_W*MAP_H);
-  zombies=[];hostages=[];bullets=[];particles=[];pickups=[];texts=[];
+  zombies=[];hostages=[];bullets=[];particles=[];pickups=[];texts=[];zombieProjectiles=[];
   boss=null;bossProjectiles=[];bossActive=false;bossDead=false;bossRoom=null;
   dynamicWalls=[];dynamicWallOriginals=[];
   bakeMap();
@@ -627,15 +630,15 @@ function receiveLevelStart(msg){
   if(rooms&&rooms.length>0){ const sp=randomFloorInRoom(rooms[0]); spx=sp.x; spy=sp.y; }
   player={x:spx,y:spy,r:6,angle:0,hp:100,maxHp:100,speed:110,
     slots:[null,null,null],curSlot:-1,fireCd:0,reloading:0,invuln:0,
-    moving:false,dashCd:0,dashT:0,dashAng:0,swingT:0,hasKnife:false,dmgMul:1};
+    moving:false,dashCd:0,dashT:0,dashAng:0,swingT:0,hasKnife:false,downed:false,downedT:0,dmgMul:1};
   cam.x=0;cam.y=0;
   if(msg.mode==='pvp'){
-    mode='pvp'; PVP.on=true; PVP.scores=msg.pvpScores||{}; PVP.target=msg.pvpTarget||15; PVP.spawns=msg.spawns||{};
+    mode='pvp'; PVP.on=true; PVP.scores=msg.pvpScores||{}; PVP.target=msg.pvpTarget||15; PVP.spawns=msg.spawns||{}; PVP.teamMode=!!msg.pvpTeamMode;
     const sp=PVP.spawns[NET.selfId]||{x:spx,y:spy};
     player={x:sp.x,y:sp.y,r:6,angle:0,hp:100,maxHp:100,speed:118,
       slots:[{type:'pistol',mag:WEAPONS.pistol.mag,reserve:36}],curSlot:0,
       fireCd:0,reloading:0,invuln:2,moving:false,dashCd:0,dashT:0,dashAng:0,
-      swingT:0,hasKnife:false,dmgMul:1};
+      swingT:0,hasKnife:false,downed:false,downedT:0,dmgMul:1};
     phase='pvp'; levelStartT=performance.now(); state='playing';
     audioSys.startMusic('boss');
     cam.x=clamp(player.x-W/2,0,WORLD_W-W); cam.y=clamp(player.y-H/2,0,WORLD_H-H);
@@ -1157,7 +1160,7 @@ let pauseSel=0,pauseSub='main',prevState='playing',settingsSel=0;
 const PAUSE_ITEMS=[{id:'resume',label:'RESUME'},{id:'map',label:'MAP'},{id:'inventory',label:'INVENTORY'},{id:'settings',label:'SETTINGS'},{id:'quit',label:'QUIT TO MENU'}];
 let screenShake=true;
 let surviveT=0,surviveWaveT=0;
-const PVP={want:false,on:false,spawns:null,scores:{},target:15,winner:null};
+const PVP={want:false,on:false,spawns:null,scores:{},target:15,winner:null,teamMode:false,teams:{}};
 let runStats={kills:0,rescued:0,levels:0,time:0},levelStartT=0;
 
 /* ============================================================
@@ -1336,10 +1339,24 @@ function randomFloorInRoom(r){
 }
 const SHIRTS=['#6b2f4a','#2f4a6b','#4a6b2f','#6b5f2f','#4a2f6b','#6b2f2f'];
 const HATS=['#ff5fa2','#5fe0ff','#ffd75f','#9d7bff','#7dff9d','#ff8a3d'];
-function spawnZombie(x,y,brute){
-  zombies.push({x,y,r:7,hp:brute?80:34,maxHp:brute?80:34,speed:brute?rnd(32,40):rnd(40,60),
+function pickZombieType(brute){
+  if(brute) return Math.random()<0.5?'brute':'armored';
+  const r=Math.random();
+  if(r<0.70) return 'normal';
+  if(r<0.78) return 'spitter';
+  if(r<0.85) return 'charger';
+  if(r<0.90) return 'screamer';
+  return 'brute';
+}
+function spawnZombie(x,y,brute,type){
+  type=type||'normal';
+  const isBrute=brute||type==='brute'||type==='armored';
+  const hp=type==='brute'?80:(type==='armored'?110:(type==='charger'?45:(type==='spitter'?40:34)));
+  const speed=type==='charger'?rnd(70,90):(type==='brute'?rnd(32,40):(type==='spitter'?rnd(30,42):rnd(40,60)));
+  zombies.push({x,y,r:7,hp,maxHp:hp,speed,
     angle:rnd(0,Math.PI*2),attackCd:0,chasing:false,alert:0,seed:rnd(0,10),
-    hat:pick(HATS),shirt:pick(SHIRTS),brute:!!brute,wanderT:0,wx:0,wy:0,hurt:0});
+    hat:pick(HATS),shirt:pick(SHIRTS),brute:!!isBrute,type,wanderT:0,wx:0,wy:0,hurt:0,
+    screamed:false,spitCd:rnd(1,3),chargeCd:rnd(2,4)});
 }
 function spawnHostage(x,y,tied){
   hostages.push({x,y,r:6,angle:rnd(0,Math.PI*2),
@@ -1347,7 +1364,7 @@ function spawnHostage(x,y,tied){
     seed:rnd(0,10),freed:false,tied:!!tied,hp:110,maxHp:110,hurt:0,panic:0});
 }
 function resetCommonState(){
-  zombies=[];hostages=[];bullets=[];particles=[];pickups=[];texts=[];
+  zombies=[];hostages=[];bullets=[];particles=[];pickups=[];texts=[];zombieProjectiles=[];
   boss=null;bossProjectiles=[];bossActive=false;bossDead=false;
   exitDoor=null;pendingCutscene=null;
   flowField=new Int32Array(MAP_W*MAP_H); flowQ=new Int32Array(MAP_W*MAP_H); flowTimer=0;
@@ -1367,7 +1384,7 @@ function spawnMission(cfg){
   player={x:sp.x,y:sp.y,r:6,angle:0,hp:100+upgrades.maxHp*20,maxHp:100+upgrades.maxHp*20,
     speed:110+upgrades.speed*11,slots:[null,null,null],curSlot:-1,
     fireCd:0,reloading:0,invuln:0,moving:false,dashCd:0,dashT:0,dashAng:0,
-    swingT:0,hasKnife:false,dmgMul:1+upgrades.damage*0.1};
+    swingT:0,hasKnife:false,downed:false,downedT:0,dmgMul:1+upgrades.damage*0.1};
   cam.x=clamp(player.x-W/2,0,WORLD_W-W);
   cam.y=clamp(player.y-H/2,0,WORLD_H-H);
   const ep=randomFloorInRoom(zs.exitRoom);
@@ -1378,7 +1395,7 @@ function spawnMission(cfg){
     for(let k=0;k<n;k++){
       const p=randomFloorInRoom(r);
       if(dist2(p.x,p.y,player.x,player.y)<150*150) continue;
-      spawnZombie(p.x,p.y,Math.random()<cfg.brute);
+      spawnZombie(p.x,p.y,false,pickZombieType(Math.random()<cfg.brute));
     }
   }
   const hRooms=rooms.slice(1).sort(()=>Math.random()-0.5);
@@ -1585,6 +1602,7 @@ function onKeyPress(code){
       cleanupNetwork(); state='mpmenu'; return;
     }
     if(code==='Enter'||code==='Space'){ if(NET.isHost) hostStartGame(); else audioSys.sfx.error(); return; }
+    if(NET.isHost&&PVP.want&&(code==='KeyT')){ PVP.teamMode=!PVP.teamMode; audioSys.sfx.uiClick(); return; }
     // Host can remove a player: press 2, 3 or 4 to kick that row.
     if(NET.isHost&&code.length===6&&code.charAt(0)==='Digit'){
       const idx=parseInt(code.charAt(5),10)-1;
@@ -1906,6 +1924,11 @@ function interact(){
 }
 function interactFor(p){
   const isMe=(p===player);
+  // Revive a downed teammate first.
+  let reviveTarget=null, reviveD=42*42;
+  if(player&&player.downed&&player!==p){ const d=dist2(player.x,player.y,p.x,p.y); if(d<reviveD){ reviveD=d; reviveTarget=player; } }
+  for(const id in NET.remotePlayers){ const rp=NET.remotePlayers[id]; if(rp&&rp.downed&&rp!==p){ const d=dist2(rp.x,rp.y,p.x,p.y); if(d<reviveD){ reviveD=d; reviveTarget=rp; } } }
+  if(reviveTarget){ reviveTarget.downed=false; reviveTarget.downedT=0; reviveTarget.hp=Math.round(reviveTarget.maxHp*0.35); reviveTarget.invuln=2; audioSys.sfx.rescue(); texts.push({x:reviveTarget.x,y:reviveTarget.y-10,text:'REVIVED!',color:'#7dff9d',life:1.4,maxLife:1.4}); return; }
   let best=null,bestD=32*32;
   for(let i=0;i<hostages.length;i++){
     const h=hostages[i]; if(h.freed||h.dead) continue;
@@ -2013,8 +2036,7 @@ function hurtPlayer(dmg,fromX,fromY){
   if(player.hp<=0){
     player.hp=0;
     if(NET.active){
-      player.hp=player.maxHp; player.invuln=2.5;
-      if(rooms.length>0){ const sp=randomFloorInRoom(rooms[0]); player.x=sp.x; player.y=sp.y; }
+      player.downed=true; player.downedT=15; player.invuln=0;
     } else {
       state='dead'; audioSys.sfx.playerDeath(); audioSys.stopMusic(); truthEvent('death');
     }
@@ -2025,8 +2047,7 @@ function hurtRemotePlayer(rp,dmg,fromX,fromY){
   rp.hp-=dmg; rp.invuln=0.55; shake=Math.min(shake+2,6);
   audioSys.sfx.hitPlayer(); NET.pendingSounds.push({type:'hitPlayer'});
   if(rp.hp<=0){
-    rp.hp=rp.maxHp; rp.invuln=2.5;
-    if(rooms.length>0){ const sp=randomFloorInRoom(rooms[0]); rp.x=sp.x; rp.y=sp.y; }
+    rp.hp=0; rp.downed=true; rp.downedT=15; rp.invuln=0;
   }
 }
 function hurtHostage(h,dmg){ h.hp-=dmg; h.hurt=0.15; h.panic=1.5; if(h.hp<=0){ h.hp=0; h.dead=true; } }
@@ -2063,7 +2084,12 @@ function pvpDamage(victim,dmg,dirX,dirY,byId){
   if(NET.isHost) broadcast({t:'pvpFeed',text:line});
   pvpRespawnAt(victim);
   if(victim!==player) netSend({t:'pvpRespawn'},vid);
-  if(byId&&(PVP.scores[byId]|0)>=PVP.target) pvpEnd(byId);
+  if(byId){
+    let teamScore=0;
+    if(PVP.teamMode){ const t=PVP.teams[byId]; for(const id in PVP.scores){ if(PVP.teams[id]===t) teamScore+=(PVP.scores[id]|0); } }
+    else teamScore=(PVP.scores[byId]|0);
+    if(teamScore>=PVP.target) pvpEnd(byId);
+  }
 }
 
 function sealBossRoom(r){
@@ -2216,8 +2242,9 @@ function update(dt){
 }
 
 function updateMissionPlaying(dt){
+  for(const id in NET.remotePlayers){ const rp=NET.remotePlayers[id]; if(rp.downed){ rp.downedT-=dt; rp.hp=0; if(rp.downedT<=0){ rp.downed=false; if(NET.isHost){ state='dead'; audioSys.sfx.playerDeath(); audioSys.stopMusic(); } } } }
   updatePlayer(dt); updateCamera(dt); updateBullets(dt); updateBossProjectiles(dt);
-  updateZombies(dt); updateHostages(dt); updateBoss(dt); updatePickups(dt);
+  updateZombies(dt); updateZombieProjectiles(dt); updateHostages(dt); updateBoss(dt); updatePickups(dt);
   checkBossTrigger();
   flowTimer-=dt; if(flowTimer<=0){ computeFlow(); flowTimer=0.25; }
   growlTimer-=dt;
@@ -2239,7 +2266,7 @@ function updateMissionPlaying(dt){
         for(let t=0;t<26;t++){
           const q=randomFloorInRoom(pick(rooms));
           if(dist2(q.x,q.y,player.x,player.y)<220*220) continue;
-          spawnZombie(q.x,q.y,Math.random()<0.25); break;
+                     spawnZombie(q.x,q.y,false,pickZombieType(Math.random()<0.25)); break;
         }
       }
     }
@@ -2295,6 +2322,11 @@ function clearLevel(){
 
 function updatePlayer(dt){
   const p=player;
+  if(p.downed){
+    p.downedT-=dt; p.hp=0;
+    if(p.downedT<=0){ p.downed=false; state='dead'; audioSys.sfx.playerDeath(); audioSys.stopMusic(); truthEvent('death'); }
+    return;
+  }
   p.fireCd-=dt; if(p.invuln>0) p.invuln-=dt; if(p.dashCd>0) p.dashCd-=dt; if(p.swingT>0) p.swingT-=dt;
   if(p.reloading>0){
     p.reloading-=dt;
@@ -2384,6 +2416,12 @@ function updateZombies(dt){
     if(z.attackCd>0) z.attackCd-=dt;
     if(z.alert>0) z.alert-=dt;
     if(z.hurt>0) z.hurt-=dt;
+    if(z.spitCd>0) z.spitCd-=dt;
+    if(z.type==='screamer' && !z.screamed && z.chasing){
+      z.screamed=true;
+      for(let s=0;s<2;s++){ const a=rnd(0,Math.PI*2); const nx=z.x+Math.cos(a)*24, ny=z.y+Math.sin(a)*24; if(canBeAt(nx,ny,7)) spawnZombie(nx,ny,false,'normal'); }
+      texts.push({x:z.x,y:z.y-12,text:'SCREAM!',color:'#c9a6ff',life:1.0,maxLife:1.0});
+    }
 
     let target=player, targetD=dist2(z.x,z.y,player.x,player.y);
     for(const id in NET.remotePlayers){
@@ -2422,19 +2460,44 @@ function updateZombies(dt){
       mvx=z.wx*0.35; mvy=z.wy*0.35;
     }
     const ml=Math.hypot(mvx,mvy)||1;
-    const spd=z.speed*(z.chasing?1:0.4)*(z.brute?0.85:1);
+    if(z.type==='spitter' && z.chasing){
+      if(d<110){ mvx=z.x-target.x; mvy=z.y-target.y; }
+      else if(d>190){ /* keep approach */ }
+      else { mvx=0; mvy=0; }
+    }
+    if(z.type==='spitter' && z.chasing && d>80 && d<280 && (z.spitCd<=0)){
+      z.spitCd=2.6;
+      const a=Math.atan2(target.y-z.y,target.x-z.x);
+      zombieProjectiles.push({x:z.x+Math.cos(a)*10,y:z.y+Math.sin(a)*10,vx:Math.cos(a)*120,vy:Math.sin(a)*120,life:3,dmg:10});
+    }
+    const spd=z.speed*(z.chasing?1:0.4)*(z.brute?0.85:1)*(z.type==='charger'&&z.chasing?2.0:1);
     moveEntity(z,mvx/ml*spd*dt,mvy/ml*spd*dt);
     if(ml>0.1) z.angle=Math.atan2(mvy,mvx);
     if(d<16&&z.attackCd<=0){
       z.attackCd=1.0;
-      if(target===player) hurtPlayer(z.brute?20:13,z.x,z.y);
-      else hurtRemotePlayer(target,z.brute?20:13,z.x,z.y);
+      const zdmg=z.type==='charger'?18:(z.type==='spitter'?8:(z.brute?20:13));
+      if(target===player) hurtPlayer(zdmg,z.x,z.y);
+      else hurtRemotePlayer(target,zdmg,z.x,z.y);
     }
     if(z.attackCd<=0){
       for(let h=0;h<hostages.length;h++){
         const ho=hostages[h]; if(!ho.freed||ho.dead) continue;
         if(dist2(z.x,z.y,ho.x,ho.y)<18*18){ z.attackCd=1.2; hurtHostage(ho,12); break; }
       }
+    }
+  }
+}
+function updateZombieProjectiles(dt){
+  for(let i=zombieProjectiles.length-1;i>=0;i--){
+    const p=zombieProjectiles[i];
+    p.x+=p.vx*dt; p.y+=p.vy*dt; p.life-=dt;
+    if(p.life<=0){ zombieProjectiles.splice(i,1); continue; }
+    if(solidTile(Math.floor(p.x/TILE),Math.floor(p.y/TILE))){ zombieProjectiles.splice(i,1); continue; }
+    const d1=Math.hypot(p.x-player.x,p.y-player.y);
+    if(d1<player.r+4){ hurtPlayer(p.dmg,p.x,p.y); zombieProjectiles.splice(i,1); continue; }
+    for(const id in NET.remotePlayers){
+      const rp=NET.remotePlayers[id];
+      if(Math.hypot(p.x-rp.x,p.y-rp.y)<8){ hurtRemotePlayer(rp,p.dmg,p.x,p.y); zombieProjectiles.splice(i,1); break; }
     }
   }
 }
@@ -2491,7 +2554,7 @@ function updateBoss(dt){
     for(let i=0;i<zombies.length;i++) if(zombies[i].hp>0) alive++;
     if(alive<34) for(let i=0;i<2;i++){
       const a=rnd(0,Math.PI*2), nx=b.x+Math.cos(a)*30, ny=b.y+Math.sin(a)*30;
-      if(canBeAt(nx,ny,7)) spawnZombie(nx,ny,false);
+      if(canBeAt(nx,ny,7)) spawnZombie(nx,ny,false,pickZombieType(false));
     }
   }
 }
@@ -2740,6 +2803,7 @@ function renderMPLobby(){
     ctx.fillRect(W/2-80,H-50,160,26);
     text('PRESS ENTER TO START',W/2,H-45,'#7dff9d',10,'center');
     if(PVP.want) text(players.length>1?'READY — 2+ PLAYERS':'PVP NEEDS 2+ PLAYERS',W/2,H-62,'#ffd75f',7,'center');
+    if(PVP.want) text('TEAM MODE: '+(PVP.teamMode?'ON (T)':'OFF (T)'),W/2,H-74,PVP.teamMode?'#ff5fa2':'#8f7bb8',7,'center');
     if(players.length>1) text('TAP A PLAYER (OR 2 3 4) TO KICK',W/2,H-18,'#5a4a7a',7,'center');
   } else {
     text('WAITING FOR HOST TO START',W/2,H-40,'#8f7bb8',9,'center');
@@ -2981,6 +3045,11 @@ function renderWorld(){
     ctx.fillStyle='rgba(255,95,162,0.35)'; ctx.beginPath(); ctx.arc(p.x,p.y,7,0,Math.PI*2); ctx.fill();
     ctx.fillStyle='#ffd75f'; ctx.beginPath(); ctx.arc(p.x,p.y,3.5,0,Math.PI*2); ctx.fill();
   }
+  for(let i=0;i<zombieProjectiles.length;i++){
+    const p=zombieProjectiles[i];
+    ctx.fillStyle='rgba(120,255,120,0.4)'; ctx.beginPath(); ctx.arc(p.x,p.y,5,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#7dff9d'; ctx.beginPath(); ctx.arc(p.x,p.y,2.5,0,Math.PI*2); ctx.fill();
+  }
   if(NET.active){
     for(const id in NET.remotePlayers){
       const rp=NET.remotePlayers[id];
@@ -3039,6 +3108,7 @@ function drawRemotePlayer(p){
   ctx.globalAlpha=1;
   ctx.restore();
   if(p.name) text(p.name,rx,ry-14,'#c9a6ff',6,'center');
+  if(p.downed) text('DOWN',rx,ry-24,'#ff5fa2',8,'center');
   if(p.hp!==undefined&&p.maxHp&&p.hp<p.maxHp){
     ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(rx-7,ry+10,14,2);
     ctx.fillStyle='#7dff9d'; ctx.fillRect(rx-7,ry+10,14*(p.hp/p.maxHp),2);
@@ -3088,6 +3158,7 @@ function drawPlayer(){
     ctx.globalAlpha=0.35; ctx.fillStyle='#ff4d6d';
     ctx.beginPath(); ctx.arc(p.x,p.y,11,0,Math.PI*2); ctx.fill(); ctx.globalAlpha=1;
   }
+  if(p.downed) text('DOWN',p.x,p.y-16,'#ff5fa2',8,'center');
 }
 function drawZombie(z){
   const wob=Math.sin(gameTime*6+z.seed)*1.1;
@@ -3095,11 +3166,15 @@ function drawZombie(z){
   ctx.fillStyle='rgba(0,0,0,0.40)'; ctx.beginPath(); ctx.ellipse(0,3,7,4.5,0,0,Math.PI*2); ctx.fill();
   ctx.rotate(z.angle);
   const s=z.brute?1.18:1.0;
-  ctx.fillStyle=z.hurt>0?'#ffd0d0':z.shirt;
+  const tc=z.type||'normal';
+  const bodyCol=tc==='spitter'?'#4a7a3a':tc==='charger'?'#a03030':tc==='screamer'?'#6a3a8a':tc==='armored'?'#5a5a6a':(z.hurt>0?'#ffd0d0':z.shirt);
+  ctx.fillStyle=bodyCol;
   ctx.fillRect(-5*s,-5*s,9*s,10*s);
-  ctx.fillStyle=z.brute?'#6f9a4a':'#7fa85c';
+  const armCol=tc==='spitter'?'#2a5a1a':tc==='charger'?'#7a1010':tc==='screamer'?'#4a1a6a':tc==='armored'?'#3a3a4a':(z.brute?'#6f9a4a':'#7fa85c');
+  ctx.fillStyle=armCol;
   ctx.fillRect(1,-6*s,6.5*s,2.6*s); ctx.fillRect(1,3.4*s,6.5*s,2.6*s);
-  ctx.fillStyle=z.brute?'#7fa856':'#8fbf68';
+  const headCol=tc==='spitter'?'#6fbf58':tc==='charger'?'#bf5858':tc==='screamer'?'#bf58bf':tc==='armored'?'#8a8a9a':(z.brute?'#7fa856':'#8fbf68');
+  ctx.fillStyle=headCol;
   ctx.beginPath(); ctx.arc(1,0,4.2*s,0,Math.PI*2); ctx.fill();
   ctx.fillStyle='#2a0d12'; ctx.fillRect(2.6,-2.2,1.6,1.6); ctx.fillRect(2.6,0.6,1.6,1.6);
   ctx.fillStyle=z.hat; ctx.beginPath(); ctx.arc(0.2,0,2.0,0,Math.PI*2); ctx.fill();
@@ -3199,18 +3274,30 @@ function renderHUD(){
   const boxW=140, bx=W-boxW-6, by=MINI_H+14;
   let objBoxH=0;
   if(mode==='pvp'&&levelCfg){
-    const rows=[{nm:'YOU',n:(PVP.scores[NET.selfId]|0)}];
-    for(const id in NET.remotePlayers) rows.push({nm:(NET.remotePlayers[id].name||'P'),n:(PVP.scores[id]|0)});
-    rows.sort((a,b)=>b.n-a.n);
-    const boxH=16+rows.length*12;
-    objBoxH=boxH;
-    ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(bx,by,boxW,boxH);
-    text('PVP — FIRST TO '+PVP.target,bx+5,by+3,'#ffd75f',7,'left');
-    for(let i=0;i<rows.length&&i<6;i++){
-      const y=by+16+i*12, me=rows[i].nm==='YOU';
-      ctx.fillStyle=me?'#ffd75f':'#7dff9d'; ctx.fillRect(bx+5,y+2,3,7);
-      text(rows[i].nm,bx+12,y,me?'#ffffff':'#9d8bc0',8,'left');
-      text(rows[i].n+'',bx+boxW-8,y,me?'#ffd75f':'#9d8bc0',8,'right');
+    if(PVP.teamMode){
+      let t0=0,t1=0;
+      for(const id in PVP.scores){ if(PVP.teams[id]===0) t0+=PVP.scores[id]|0; else t1+=PVP.scores[id]|0; }
+      const boxH=32; objBoxH=boxH;
+      ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(bx,by,boxW,boxH);
+      text('TEAM MODE — FIRST TO '+PVP.target,bx+5,by+3,'#ffd75f',7,'left');
+      ctx.fillStyle='rgba(139,92,246,0.25)'; ctx.fillRect(bx+3,by+14,boxW-6,11);
+      text('TEAM A',bx+5,by+16,'#c9a6ff',8,'left'); text(t0+'',bx+boxW-5,by+16,'#ffd75f',8,'right');
+      ctx.fillStyle='rgba(255,95,162,0.25)'; ctx.fillRect(bx+3,by+26,boxW-6,11);
+      text('TEAM B',bx+5,by+28,'#ff9fcf',8,'left'); text(t1+'',bx+boxW-5,by+28,'#ffd75f',8,'right');
+    } else {
+      const rows=[{nm:'YOU',n:(PVP.scores[NET.selfId]|0)}];
+      for(const id in NET.remotePlayers) rows.push({nm:(NET.remotePlayers[id].name||'P'),n:(PVP.scores[id]|0)});
+      rows.sort((a,b)=>b.n-a.n);
+      const boxH=16+rows.length*12;
+      objBoxH=boxH;
+      ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(bx,by,boxW,boxH);
+      text('PVP — FIRST TO '+PVP.target,bx+5,by+3,'#ffd75f',7,'left');
+      for(let i=0;i<rows.length&&i<6;i++){
+        const y=by+16+i*12, me=rows[i].nm==='YOU';
+        ctx.fillStyle=me?'#ffd75f':'#7dff9d'; ctx.fillRect(bx+5,y+2,3,7);
+        text(rows[i].nm,bx+12,y,me?'#ffffff':'#9d8bc0',8,'left');
+        text(rows[i].n+'',bx+boxW-8,y,me?'#ffd75f':'#9d8bc0',8,'right');
+      }
     }
   }
   if(mode==='mission'&&levelCfg){
