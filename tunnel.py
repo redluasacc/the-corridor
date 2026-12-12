@@ -37,7 +37,7 @@ HEADERS = {
     "X-GitHub-Api-Version": "2022-11-28",
 }
 
-URL_PATTERN = re.compile(r"https://[a-z0-9]+\.trycloudflare\.com")
+URL_PATTERN = re.compile(r"https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com")
 LHR_PATTERN = re.compile(r"https://[a-z0-9]+(?:\.app)?\.lhr\.(?:life|rocks)")
 
 # pycurl is much lighter than requests, but it is optional: if it is not
