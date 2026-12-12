@@ -442,7 +442,7 @@ function handleIncoming(data,peerId){
     case 'pvpRespawn': { const sp=PVP.spawns&&PVP.spawns[NET.selfId]; if(sp){ player.x=sp.x; player.y=sp.y; } player.hp=player.maxHp; player.invuln=1.6; break; }
     case 'pvpEnd': PVP.winner=data.winner; state='pvpwin'; audioSys.stopMusic(); break;
     case 'disband': cleanupNetwork(); state='menu'; updateMenuItems(); audioSys.startMusic('menu'); break;
-    case 'dead': state='dead'; audioSys.sfx.playerDeath(); audioSys.stopMusic(); break;
+    case 'dead': if(state!=='dead'){ state='dead'; audioSys.sfx.playerDeath(); audioSys.stopMusic(); truthEvent('death'); } break;
   }
 }
 function broadcast(msg){ if(NET.send) NET.send(msg); }
@@ -565,7 +565,7 @@ function hostSendSnapshot(){
   const rd=(v)=>Math.round(v);
   const players=[{
     id:NET.selfId, x:rd(player.x), y:rd(player.y), angle:+player.angle.toFixed(2),
-    hp:rd(player.hp), maxHp:player.maxHp,
+    hp:rd(player.hp), maxHp:player.maxHp, downed:player.downed, downedT:+player.downedT.toFixed(1),
     curSlot:player.curSlot, slots:player.slots, dmgMul:player.dmgMul,
     fireCd:+player.fireCd.toFixed(2), reloading:+player.reloading.toFixed(2),
     moving:player.moving, dashT:+player.dashT.toFixed(2), dashAng:+player.dashAng.toFixed(2), swingT:+player.swingT.toFixed(2), invuln:+player.invuln.toFixed(2),
@@ -573,7 +573,7 @@ function hostSendSnapshot(){
   }];
   for(const id in NET.remotePlayers){
     const rp=NET.remotePlayers[id];
-    players.push({id, x:rd(rp.x), y:rd(rp.y), angle:+(rp.angle||0).toFixed(2), hp:rd(rp.hp), maxHp:rp.maxHp,
+    players.push({id, x:rd(rp.x), y:rd(rp.y), angle:+(rp.angle||0).toFixed(2), hp:rd(rp.hp), maxHp:rp.maxHp, downed:!!rp.downed, downedT:+(rp.downedT||0).toFixed(1),
       curSlot:rp.curSlot, slots:rp.slots, dmgMul:rp.dmgMul,
       fireCd:+rp.fireCd.toFixed(2), reloading:+rp.reloading.toFixed(2),
       moving:rp.moving, dashT:+rp.dashT.toFixed(2), dashAng:+rp.dashAng.toFixed(2), swingT:+rp.swingT.toFixed(2), invuln:+rp.invuln.toFixed(2),
@@ -656,6 +656,7 @@ function applySnapshot(msg){
   for(const p of msg.players){
     if(p.id===NET.selfId){
       player.hp=p.hp; player.maxHp=p.maxHp;
+      player.downed=!!p.downed; player.downedT=p.downedT||0;
       player.curSlot=p.curSlot; player.slots=p.slots;
       player.dmgMul=p.dmgMul;
       player.fireCd=p.fireCd||0; player.reloading=p.reloading||0;
@@ -2039,7 +2040,7 @@ function hurtPlayer(dmg,fromX,fromY){
     if(NET.active){
       player.downed=true; player.downedT=15; player.invuln=0;
     } else {
-      state='dead'; audioSys.sfx.playerDeath(); audioSys.stopMusic(); truthEvent('death');
+      missionDeath();
     }
   }
 }
@@ -2095,6 +2096,12 @@ function pvpDamage(victim,dmg,dirX,dirY,byId){
   }
 }
 
+function missionDeath(){
+  if(state==='dead') return;
+  state='dead';
+  audioSys.sfx.playerDeath(); audioSys.stopMusic(); truthEvent('death');
+  if(NET.active && NET.isHost) broadcast({t:'dead'});
+}
 function sealBossRoom(r){
   dynamicWalls=[]; dynamicWallOriginals=[];
   const addWall=(tx,ty)=>{
@@ -2245,7 +2252,7 @@ function update(dt){
 }
 
 function updateMissionPlaying(dt){
-  for(const id in NET.remotePlayers){ const rp=NET.remotePlayers[id]; if(rp.downed){ rp.downedT-=dt; rp.hp=0; if(rp.downedT<=0){ rp.downed=false; if(NET.isHost){ state='dead'; audioSys.sfx.playerDeath(); audioSys.stopMusic(); } } } }
+  for(const id in NET.remotePlayers){ const rp=NET.remotePlayers[id]; if(rp.downed){ rp.downedT-=dt; rp.hp=0; if(rp.downedT<=0){ rp.downed=false; if(NET.isHost) missionDeath(); } } }
   updatePlayer(dt); updateCamera(dt); updateBullets(dt); updateBossProjectiles(dt);
   updateZombies(dt); updateZombieProjectiles(dt); updateHostages(dt); updateBoss(dt); updatePickups(dt);
   checkBossTrigger();
@@ -2327,7 +2334,7 @@ function updatePlayer(dt){
   const p=player;
   if(p.downed){
     p.downedT-=dt; p.hp=0;
-    if(p.downedT<=0){ p.downed=false; state='dead'; audioSys.sfx.playerDeath(); audioSys.stopMusic(); truthEvent('death'); }
+    if(p.downedT<=0){ p.downed=false; missionDeath(); }
     return;
   }
   p.fireCd-=dt; if(p.invuln>0) p.invuln-=dt; if(p.dashCd>0) p.dashCd-=dt; if(p.swingT>0) p.swingT-=dt;
@@ -2653,7 +2660,7 @@ function render(){
   if(state==='mplobby'){ renderMPLobby(); return; }
   if(state==='cutscene'){ renderCutscene(); return; }
   renderWorld(); renderHUD(); renderMinimap();
-  if(state==='playing'){ renderTruth(); renderTouch(); }
+  if(state==='playing'){ renderTruth(); renderTouch(); if(player && player.downed) renderDowned(); }
   if(state==='paused') renderPaused();
   if(state==='dead') renderDead();
   if(state==='levelclear') renderLevelClear();
@@ -3111,7 +3118,7 @@ function drawRemotePlayer(p){
   ctx.globalAlpha=1;
   ctx.restore();
   if(p.name) text(p.name,rx,ry-14,'#c9a6ff',6,'center');
-  if(p.downed) text('DOWN',rx,ry-24,'#ff5fa2',8,'center');
+  if(p.downed){ text('DOWN',rx,ry-24,'#ff5fa2',8,'center'); text(Math.max(0,p.downedT||0).toFixed(1)+'s',rx,ry-34,'#ffffff',7,'center'); }
   if(p.hp!==undefined&&p.maxHp&&p.hp<p.maxHp){
     ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(rx-7,ry+10,14,2);
     ctx.fillStyle='#7dff9d'; ctx.fillRect(rx-7,ry+10,14*(p.hp/p.maxHp),2);
@@ -3395,10 +3402,27 @@ function renderPaused(){
   }
 }
 
+function renderDowned(){
+  ctx.fillStyle='rgba(40,0,12,0.45)'; ctx.fillRect(0,0,W,H);
+  const t=Math.max(0,player.downedT||0);
+  text('YOU ARE DOWN',W/2,H/2-52,'#ff5fa2',20,'center');
+  text('Revive in '+t.toFixed(1)+'s',W/2,H/2-22,'#ffffff',11,'center');
+  const alive=hasAliveTeammate();
+  if(alive) text('A teammate can revive you with E',W/2,H/2+6,'#7dff9d',8,'center');
+  else text('No teammate to revive you',W/2,H/2+6,'#ff5fa2',8,'center');
+  text('If no one revives you, the mission fails',W/2,H/2+24,'#8f7bb8',7,'center');
+}
+function hasAliveTeammate(){
+  if(!NET.active) return false;
+  for(const id in NET.remotePlayers){ const rp=NET.remotePlayers[id]; if(rp && !rp.downed && (rp.hp||0)>0) return true; }
+  return false;
+}
 function renderDead(){
   ctx.fillStyle='rgba(40,0,12,0.85)'; ctx.fillRect(0,0,W,H);
   text('YOU ARE DEAD',W/2,H/2-42,'#ff2d55',22,'center');
+  if(NET.active) text('A player died. Mission failed.',W/2,H/2-12,'#ff5fa2',9,'center');
   text('PRESS ENTER TO RETRY',W/2,H/2+52,'#ffffff',9,'center');
+  text('ESC returns to menu',W/2,H/2+70,'#8f7bb8',7,'center');
 }
 function renderLevelClear(){
   ctx.fillStyle='rgba(4,20,10,0.85)'; ctx.fillRect(0,0,W,H);
