@@ -19,6 +19,8 @@ import secrets
 PORT = int(os.environ.get("PORT", "8765"))
 HOST = os.environ.get("HOST", "0.0.0.0")
 TUNNEL_FILE = os.environ.get("TUNNEL_URL_FILE", "tunnel_url.txt")
+# Player money, upgrades and progress are kept here, next to this file.
+SAVE_FILE = os.environ.get("SAVE_FILE", "player_data.json")
 
 MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -28,9 +30,39 @@ rooms = {}
 conns = {}
 # peer id -> writer (O(1) routing)
 by_id = {}
+# player key -> {"data": {...}, "ts": unix time}
+saves = {}
 
 stats = {"in": 0, "out": 0, "bytes_in": 0, "bytes_out": 0, "peak": 0}
 STARTED = time.time()
+
+
+# ------------------------------------------------------- player data
+
+def load_saves():
+    global saves
+    try:
+        with open(SAVE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            saves = data
+    except Exception:
+        saves = {}
+
+
+def write_saves():
+    tmp = SAVE_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(saves, f, separators=(",", ":"))
+        os.replace(tmp, SAVE_FILE)
+    except Exception as e:
+        log(f"save failed: {e}")
+
+
+def save_key(raw):
+    return "".join(ch for ch in str(raw or "").strip()[:64]
+                   if ch.isalnum() or ch in "-_")
 
 IS_TTY = sys.stdout.isatty()
 
@@ -72,7 +104,7 @@ def draw():
     lines.append(f"tunnel: {_tunnel_url()}")
     lines.append(f"lobbys: {_lobby_text()}")
     lines.append("")
-    lines.append(f"players: {len(conns)}   rooms: {len(rooms)}")
+    lines.append(f"players: {len(conns)}   rooms: {len(rooms)}   saves: {len(saves)}")
     lines.append(f"messages: {stats['in']} in / {stats['out']} out")
     lines.append(f"data: {stats['bytes_in'] // 1024} KB in / {stats['bytes_out'] // 1024} KB out")
     lines.append(f"uptime: {up // 3600:02d}:{(up // 60) % 60:02d}:{up % 60:02d}")
@@ -268,6 +300,26 @@ async def handle_conn(reader, writer):
                 await safe_drain(writer)
                 continue
 
+            # A phone keeps every player's money and progress.
+            if kind == "save":
+                key = save_key(msg.get("key"))
+                data = msg.get("data")
+                if key and isinstance(data, dict):
+                    saves[key] = {"data": data, "ts": int(time.time())}
+                    write_saves()
+                    writer.write(encode_frame(json.dumps({"t": "saved", "key": key}, separators=(",", ":"))))
+                    await safe_drain(writer)
+                continue
+
+            if kind == "load":
+                key = save_key(msg.get("key"))
+                entry = saves.get(key) or {}
+                payload = {"t": "saveData", "key": key, "exists": bool(entry),
+                           "data": entry.get("data") or {}}
+                writer.write(encode_frame(json.dumps(payload, separators=(",", ":"))))
+                await safe_drain(writer)
+                continue
+
             # Host may remove a player. Close that socket; the room gets peerLeave.
             if kind == "kick":
                 if info.get("isHost"):
@@ -330,6 +382,7 @@ async def handle_conn(reader, writer):
 
 
 async def main():
+    load_saves()
     server = await asyncio.start_server(handle_conn, HOST, PORT, limit=1 << 20)
     draw()
     asyncio.create_task(ui_loop())

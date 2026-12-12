@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+player_data.json
+player_data.json.tmp
+tunnel_url.txt

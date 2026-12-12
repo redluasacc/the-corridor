@@ -376,12 +376,27 @@ function handleIncoming(data,peerId){
     if(data.t==='state'){
       const rp=NET.remotePlayers[peerId]; if(!rp) return;
       rp.x=data.x; rp.y=data.y; rp.angle=data.angle;
-      rp.hp=data.hp; rp.maxHp=data.maxHp;
-      rp.curSlot=data.curSlot; rp.slots=data.slots; rp.dmgMul=data.dmgMul;
+      rp.maxHp=data.maxHp;
+      if(!rp._hpLock||performance.now()>rp._hpLock) rp.hp=data.hp;
+      rp.curSlot=data.curSlot;
+      if(!rp._slotsLock||performance.now()>rp._slotsLock){ rp.slots=data.slots; rp.dmgMul=data.dmgMul; }
       rp.moving=!!data.moving; rp.dashT=data.dashT||0; rp.dashAng=data.dashAng||0; rp.swingT=data.swingT||0; rp.invuln=data.invuln||0;
       if(data.keys && data.keys.KeyR && !rp._prevR) startReloadFor(rp);
       rp._prevR = !!(data.keys && data.keys.KeyR);
       rp.firing=!!data.firing;
+      return;
+    }
+    if(data.t==='use'){
+      const rp=NET.remotePlayers[peerId]; if(rp) interactFor(rp);
+      return;
+    }
+    if(data.t==='chat'){
+      const txt=String(data.text||'').slice(0,80).replace(/[\r\n]+/g,' ').trim();
+      if(!txt) return;
+      const rp=NET.remotePlayers[peerId]; const nm=rp?rp.name:'P';
+      pushChat(nm,txt);
+      broadcast({t:'chat',name:nm,text:txt});
+      return;
     }
     return;
   }
@@ -397,6 +412,8 @@ function handleIncoming(data,peerId){
       if(state==='cutscene') pendingLevelStart=data; else receiveLevelStart(data);
       break;
     case 'snap': applySnapshot(data); break;
+    case 'gain': applyGain(data.gain); break;
+    case 'chat': pushChat(String(data.name||'P'),String(data.text||'')); break;
     case 'hostPause':
       if(NET.isHost) break;
       if(data.on){ if(state==='playing'){ prevState='playing'; state='paused'; pauseSub='host'; pauseSel=0; } }
@@ -646,16 +663,140 @@ function cleanupNetwork(){
 }
 
 /* ============================================================
+   CHAT — press T, type, Enter.
+   ============================================================ */
+const CHAT={on:false,buf:'',msgs:[]};
+function pushChat(name,txt){
+  txt=String(txt||'').slice(0,80); if(!txt) return;
+  CHAT.msgs.push({name:String(name||'P').slice(0,10),text:txt,t:performance.now()});
+  if(CHAT.msgs.length>6) CHAT.msgs.shift();
+}
+function chatOpen(){ if(!NET.active) return; CHAT.on=true; CHAT.buf=''; audioSys.sfx.uiClick(); }
+function chatSend(){
+  const txt=CHAT.buf.trim().slice(0,80);
+  CHAT.on=false; CHAT.buf='';
+  if(!txt) return;
+  audioSys.sfx.uiClick();
+  if(NET.isHost){ pushChat('HOST',txt); netSend({t:'chat',name:'HOST',text:txt}); }
+  else netSend({t:'chat',text:txt});
+}
+function renderChat(){
+  const now=performance.now();
+  const rows=[];
+  for(let i=CHAT.msgs.length-1;i>=0&&rows.length<4;i--){
+    const m=CHAT.msgs[i], age=(now-m.t)/1000;
+    if(age<9) rows.push({m,age});
+  }
+  let y=(CHAT.on?H-40:H-30);
+  for(let i=0;i<rows.length;i++){
+    const m=rows[i].m, age=rows[i].age;
+    const line=m.name+': '+m.text;
+    ctx.globalAlpha=age>7?clamp((9-age)/2,0,1):1;
+    ctx.font='bold 8px monospace';
+    const w=Math.min(W-16,ctx.measureText(line).width+8);
+    ctx.fillStyle='rgba(6,4,12,0.62)'; ctx.fillRect(6,y-2,w,12);
+    text(line,10,y,'#e6dcff',8,'left');
+    ctx.globalAlpha=1;
+    y-=13;
+  }
+  if(CHAT.on){
+    const line='SAY: '+CHAT.buf+((Math.floor(now/400)%2)?'_':' ');
+    ctx.fillStyle='rgba(6,4,12,0.82)'; ctx.fillRect(6,H-22,W-12,16);
+    ctx.strokeStyle='rgba(255,95,162,0.6)'; ctx.lineWidth=1; ctx.strokeRect(6.5,H-21.5,W-13,15);
+    text(line,10,H-18,'#ffd0e4',8,'left');
+  } else if(NET.active&&state==='playing'&&!TOUCH.on){
+    text('T  TALK',W/2,H-10,'rgba(200,180,230,0.35)',7,'center');
+  }
+}
+
+/* ============================================================
+   SAVE — money, upgrades and progress live on the phone server.
+   The game still works when the server is away: localStorage is
+   the backup, the server wins when it answers.
+   ============================================================ */
+const SAVE={t:0,timer:null};
+function playerId(){
+  let id=null;
+  try{ id=localStorage.getItem('corrPid'); }catch(e){}
+  if(!id){
+    id='p'+Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4);
+    try{ localStorage.setItem('corrPid',id); }catch(e){}
+  }
+  return id;
+}
+function saveDoc(){
+  return {money:Math.floor(money), upgrades:{maxHp:upgrades.maxHp|0,speed:upgrades.speed|0,damage:upgrades.damage|0},
+    checkpoint:{mission:checkpoint.mission|0,cityUnlocked:!!checkpoint.cityUnlocked},
+    runStats:{kills:runStats.kills|0,rescued:runStats.rescued|0,levels:runStats.levels|0,time:Math.round(runStats.time)}};
+}
+function applySaveDoc(d){
+  if(!d||typeof d!=='object') return;
+  if(typeof d.money==='number'&&isFinite(d.money)) money=Math.max(0,Math.floor(d.money));
+  if(d.upgrades&&typeof d.upgrades==='object'){
+    upgrades={maxHp:+d.upgrades.maxHp||0,speed:+d.upgrades.speed||0,damage:+d.upgrades.damage||0};
+  }
+  if(d.checkpoint&&typeof d.checkpoint==='object'){
+    checkpoint={mission:clamp(+d.checkpoint.mission||0,0,LEVELS.length-1),cityUnlocked:!!d.checkpoint.cityUnlocked};
+  }
+  if(player){
+    player.maxHp=100+upgrades.maxHp*20;
+    if(player.hp>player.maxHp) player.hp=player.maxHp;
+    player.speed=110+upgrades.speed*11;
+    player.dmgMul=1+upgrades.damage*0.1;
+  }
+  try{ updateMenuItems(); }catch(e){}
+}
+// One short socket per save or load. The relay keeps the data.
+function saveRequest(msg,onData){
+  let ws=null, done=false;
+  const finish=(d)=>{ if(done) return; done=true; try{ if(ws) ws.close(); }catch(e){} if(onData) onData(d); };
+  try{ ws=new WebSocket(roomUrl('_save',false)); }catch(e){ finish(null); return; }
+  const timer=setTimeout(()=>finish(null),3000);
+  ws.onopen=()=>{ try{ ws.send(JSON.stringify(msg)); }catch(e){ finish(null); } };
+  ws.onmessage=(ev)=>{ let d=null; try{ d=JSON.parse(ev.data); }catch(e){}
+    if(d&&(d.t==='saveData'||d.t==='saved')){ clearTimeout(timer); finish(d); } };
+  ws.onerror=()=>{ clearTimeout(timer); finish(null); };
+  ws.onclose=()=>{ clearTimeout(timer); finish(null); };
+}
+function loadProgress(){
+  saveRequest({t:'load',key:playerId()},(d)=>{
+    if(!d||d.t!=='saveData'||!d.exists) return;
+    if(state!=='loading'&&state!=='menu'&&state!=='mpmenu'&&state!=='howto') return;
+    applySaveDoc(d.data);
+    try{ localStorage.setItem('corrSave',JSON.stringify(d.data)); }catch(e){}
+  });
+}
+function saveProgress(){
+  const doc=saveDoc();
+  try{ localStorage.setItem('corrSave',JSON.stringify(doc)); }catch(e){}
+  saveRequest({t:'save',key:playerId(),data:doc},null);
+}
+function scheduleSave(){
+  if(SAVE.timer) clearTimeout(SAVE.timer);
+  SAVE.timer=setTimeout(()=>{ SAVE.timer=null; saveProgress(); },1500);
+}
+
+/* ============================================================
    INPUT
    ============================================================ */
 const keys={};
 const mouse={x:W/2,y:H/2,down:false,wx:0,wy:0};
 
 window.addEventListener('keydown',e=>{
+  // Typing a chat line must never move or shoot the player.
+  if(CHAT.on){
+    e.preventDefault();
+    if(e.code==='Enter'){ chatSend(); return; }
+    if(e.code==='Escape'){ CHAT.on=false; CHAT.buf=''; return; }
+    if(e.code==='Backspace'){ CHAT.buf=CHAT.buf.slice(0,-1); audioSys.sfx.uiClick(); return; }
+    if(e.key&&e.key.length===1&&CHAT.buf.length<80){ CHAT.buf+=e.key; audioSys.sfx.textBlip(); }
+    return;
+  }
   if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space','Tab','Backspace'].indexOf(e.code)>=0){
     if(state==='mpjoin'||state==='playing'||state==='menu'||state==='paused'||state==='mpmenu') e.preventDefault();
   }
   audioSys.ensure();
+  if(e.code==='KeyT'&&NET.active&&state==='playing'){ chatOpen(); e.preventDefault(); return; }
   if(!keys[e.code]) onKeyPress(e.code);
   keys[e.code]=true;
 });
@@ -687,6 +828,7 @@ const TOUCH={on:false, moveId:null, aimId:null, btnId:null,
   mvx:0, mvy:0, mag:0, angle:0, dash:false,
   lb:{x:0,y:0}, rb:{x:0,y:0}, lastTap:0, everUsed:false};
 const TOUCH_BTNS=[{id:'use',label:'E',x:W-36,y:H-58,w:28,h:24},
+                  {id:'chat',label:'T',x:W-36,y:H-90,w:28,h:24},
                   {id:'pause',label:'II',x:W/2-11,y:4,w:22,h:13}];
 
 if(('ontouchstart' in window)||navigator.maxTouchPoints>0){
@@ -721,6 +863,16 @@ function touchBtnAt(x,y){
 }
 function doTouchBtn(id){
   audioSys.ensure();
+  if(id==='chat'){
+    if(!NET.active) return;
+    let m=null;
+    try{ m=window.prompt('SAY SOMETHING',''); }catch(e){ m=null; }
+    if(!m) return;
+    m=m.trim().slice(0,80); if(!m) return;
+    if(NET.isHost){ pushChat('HOST',m); netSend({t:'chat',name:'HOST',text:m}); }
+    else netSend({t:'chat',text:m});
+    return;
+  }
   if(id==='pause'){ if(state==='playing'){ prevState='playing'; state='paused'; pauseSub='main'; pauseSel=0; } return; }
   if(id==='use'){ if(state==='playing') interact(); return; }
 }
@@ -1719,9 +1871,14 @@ function alertNearby(x,y,rad){
 }
 
 function interact(){
-  const p=player;
-  if(inCar){ inCar=null; audioSys.sfx.carHorn(); return; }
-  if(mode==='city'){
+  // A guest does not own the world. Ask the host to free the hostage.
+  if(NET.active&&!NET.isHost){ netSend({t:'use'}); audioSys.sfx.uiClick(); return; }
+  interactFor(player);
+}
+function interactFor(p){
+  const isMe=(p===player);
+  if(isMe&&inCar){ inCar=null; audioSys.sfx.carHorn(); return; }
+  if(isMe&&mode==='city'){
     let nearCar=null,nd=32*32;
     for(let i=0;i<cityCars.length;i++){
       const c=cityCars[i];
@@ -1785,6 +1942,7 @@ function buyShopItem(){
     else giveGun(item.sub);
   } else if(item.type==='gun') giveGun(item.sub);
   else if(item.type==='health') player.hp=Math.min(player.maxHp,player.hp+50);
+  scheduleSave();
 }
 const BASE_ITEMS=[
   {id:'maxHp',label:'MAX HEALTH',desc:'+20 HP',price:80,maxLevel:5},
@@ -1802,6 +1960,7 @@ function buyUpgrade(){
   if(item.id==='speed'){ player.speed=110+upgrades.speed*11; }
   if(item.id==='damage'){ player.dmgMul=1+upgrades.damage*0.1; }
   audioSys.sfx.buy();
+  scheduleSave();
 }
 
 function hurtZombie(z,dmg,dirX,dirY){
@@ -1928,13 +2087,14 @@ function removeBossWalls(){
   dynamicWallOriginals=[]; dynamicWalls=[];
 }
 
-function findSlot(type){
-  for(let i=0;i<3;i++) if(player.slots[i]&&player.slots[i].type===type) return i;
+function findSlot(type,p){
+  p=p||player;
+  for(let i=0;i<3;i++) if(p.slots[i]&&p.slots[i].type===type) return i;
   return -1;
 }
-function giveGun(type){
-  const p=player;
-  const existing=findSlot(type);
+function giveGun(type,p){
+  p=p||player;
+  const existing=findSlot(type,p);
   if(existing>=0){ const g=p.slots[existing]; g.reserve=Math.min(WEAPONS[type].rmax,g.reserve+WEAPONS[type].mag*2);
     p.curSlot=existing; p.reloading=0; p.fireCd=0.12; return; }
   for(let i=0;i<3;i++){ if(!p.slots[i]){ p.slots[i]={type,mag:WEAPONS[type].mag,reserve:WEAPONS[type].mag*2};
@@ -1965,6 +2125,7 @@ function update(dt){
   if(state!=='playing') return;
 
   gameTime+=dt; shake=Math.max(0,shake-dt*26); if(hurtFlash>0) hurtFlash-=dt;
+  SAVE.t+=dt; if(SAVE.t>30){ SAVE.t=0; scheduleSave(); }
   updateTruth(dt);
   updateParticles(dt);
 
@@ -2101,6 +2262,7 @@ function clearLevel(){
   runStats.time+=(performance.now()-levelStartT)/1000;
   truthEvent('clear');
   audioSys.sfx.levelClear(); audioSys.stopMusic();
+  scheduleSave();
   if(NET.isHost) broadcast({t:'levelClear'});
 }
 
@@ -2315,18 +2477,40 @@ function updateBoss(dt){
     }
   }
 }
+function applyGain(g){
+  if(!g||!player) return;
+  if(g.kind==='health') player.hp=Math.min(player.maxHp,player.hp+(g.amount||0));
+  else if(g.kind==='knife') player.hasKnife=true;
+  else if(g.kind==='gun') giveGun(g.sub);
+  else if(g.kind==='ammo'){ const slot=findSlot(g.sub);
+    if(slot>=0){ const gg=player.slots[slot]; gg.reserve=Math.min(WEAPONS[g.sub].rmax,gg.reserve+WEAPONS[g.sub].box); } }
+}
 function updatePickups(dt){
+  // The host owns the world, so the host decides who picks up what.
+  if(NET.active&&!NET.isHost) return;
   for(let i=pickups.length-1;i>=0;i--){
     const p=pickups[i]; p.bob+=dt*4;
-    if(dist2(p.x,p.y,player.x,player.y)<20*20){
-      let taken=false;
-      if(p.type==='health'){ if(player.hp<player.maxHp){ player.hp=Math.min(player.maxHp,player.hp+35); taken=true; } }
-      else if(p.type==='knife'){ player.hasKnife=true; audioSys.sfx.knife(); taken=true; }
-      else if(p.type==='gun'){ giveGun(p.sub); taken=true; }
-      else if(p.type==='ammo'){ const slot=findSlot(p.sub);
-        if(slot>=0){ const g=player.slots[slot]; g.reserve=Math.min(WEAPONS[p.sub].rmax,g.reserve+WEAPONS[p.sub].box); taken=true; } }
-      if(taken){ audioSys.sfx.pickup(); NET.pendingSounds.push({type:'pickup'}); pickups.splice(i,1); }
+    let who=null;
+    if(dist2(p.x,p.y,player.x,player.y)<20*20) who=player;
+    if(!who&&NET.active&&NET.isHost){
+      for(const id in NET.remotePlayers){ const rp=NET.remotePlayers[id];
+        if(rp&&dist2(p.x,p.y,rp.x,rp.y)<20*20){ who=rp; break; } }
     }
+    if(!who) continue;
+    let gain=null;
+    if(p.type==='health'){
+      if(who.hp<who.maxHp){ const add=Math.min(35,who.maxHp-who.hp); who.hp+=add; who._hpLock=performance.now()+900; gain={kind:'health',amount:add}; }
+    } else if(p.type==='knife'){ who.hasKnife=true; gain={kind:'knife'}; }
+    else if(p.type==='gun'){ giveGun(p.sub,who); gain={kind:'gun',sub:p.sub}; }
+    else if(p.type==='ammo'){ const slot=findSlot(p.sub,who);
+      if(slot>=0){ const g=who.slots[slot]; g.reserve=Math.min(WEAPONS[p.sub].rmax,g.reserve+WEAPONS[p.sub].box); gain={kind:'ammo',sub:p.sub}; } }
+    if(!gain) continue;
+    if(gain.kind==='knife') audioSys.sfx.knife(); else audioSys.sfx.pickup();
+    NET.pendingSounds.push({type:'pickup'});
+    // The guest must learn what it just got: the host only sends positions.
+    // Hold the host's copy of the slots until the guest's own copy catches up.
+    if(who!==player){ who._slotsLock=performance.now()+600; netSend({t:'gain',gain:gain}, who.id); }
+    pickups.splice(i,1);
   }
 }
 
@@ -2392,6 +2576,7 @@ function render(){
   if(state==='dead') renderDead();
   if(state==='levelclear') renderLevelClear();
   if(state==='won') renderWon();
+  if(CHAT.on||CHAT.msgs.length) renderChat();
 }
 
 function renderLoading(){
@@ -2552,6 +2737,7 @@ function renderHowTo(){
     ['R','Reload'],
     ['E','Free hostage / Enter car / Shop / Base'],
     ['SHIFT','Dash'],
+    ['T','Talk to your team (text chat)'],
     ['ESC','Pause menu (map, money, settings)']
   ];
   for(let i=0;i<lines.length;i++){
@@ -3152,6 +3338,10 @@ function loop(t){
   update(dt);
   render();
 }
+// Bring back money, upgrades and mission progress.
+try{ const _d=JSON.parse(localStorage.getItem('corrSave')||'null'); if(_d) applySaveDoc(_d); }catch(e){}
+loadProgress();
+
 requestAnimationFrame(loop);
 
 })();
