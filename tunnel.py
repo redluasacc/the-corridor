@@ -1,12 +1,21 @@
-import subprocess
-import re
+"""Start the relay server and the free public tunnel on the phone.
+
+Run:  termux-wake-lock   (once, keeps the phone awake)
+      python tunnel.py
+
+The server screen shows the status. The tunnel URL is written to
+tunnel_url.txt and to site.json in your GitHub repo, so the web page always
+finds the server.
+"""
+
+import base64
 import json
 import os
-import time
-import base64
+import re
+import subprocess
 import sys
-import threading
-import requests
+import time
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -16,6 +25,8 @@ REPO = os.getenv("GITHUB_REPO")
 BRANCH = os.getenv("GITHUB_BRANCH", "main")
 SITE_JSON_PATH = os.getenv("SITE_JSON_PATH", "site.json")
 LOCAL_PORT = int(os.getenv("LOCAL_PORT", "8765"))
+TUNNEL_FILE = os.getenv("TUNNEL_URL_FILE", "tunnel_url.txt")
+LOG_FILE = "tunnel.log"
 
 HEADERS = {
     "Authorization": f"Bearer {GITHUB_TOKEN}",
@@ -25,41 +36,106 @@ HEADERS = {
 
 URL_PATTERN = re.compile(r"https://[a-z0-9]+(?:\.app)?\.lhr\.(?:life|rocks)")
 
+# pycurl is much lighter than requests, but it is optional: if it is not
+# installed the script still works with urllib (standard library).
+try:
+    import pycurl
+    HAVE_PYCURL = True
+except Exception:
+    HAVE_PYCURL = False
+    import urllib.request
+    import urllib.error
+
+
+def log(msg):
+    with open(LOG_FILE, "a") as f:
+        f.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
+
+
+def http(method, url, payload=None):
+    """Return (status, body_text). Uses pycurl when available."""
+    body = json.dumps(payload).encode() if payload is not None else None
+    headers = dict(HEADERS)
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+
+    if HAVE_PYCURL:
+        buf = []
+
+        def write(data):
+            buf.append(data)
+
+        c = pycurl.Curl()
+        c.setopt(pycurl.URL, url)
+        c.setopt(pycurl.CUSTOMREQUEST, method)
+        c.setopt(pycurl.HTTPHEADER, [f"{k}: {v}" for k, v in headers.items()])
+        c.setopt(pycurl.WRITEFUNCTION, write)
+        c.setopt(pycurl.TIMEOUT, 15)
+        c.setopt(pycurl.CONNECTTIMEOUT, 10)
+        if body is not None:
+            c.setopt(pycurl.POSTFIELDS, body)
+        try:
+            c.perform()
+            status = c.getinfo(pycurl.RESPONSE_CODE)
+        finally:
+            c.close()
+        return status, b"".join(buf).decode("utf-8", "replace")
+
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+
 
 def get_file_sha(path):
-    url = f"https://api.github.com/repos/{REPO}/contents/{path}"
-    r = requests.get(url, headers=HEADERS, params={"ref": BRANCH})
-    if r.status_code == 200:
-        return r.json()["sha"]
+    status, text = http("GET", f"https://api.github.com/repos/{REPO}/contents/{path}?ref={BRANCH}")
+    if status == 200:
+        try:
+            return json.loads(text).get("sha")
+        except Exception:
+            return None
     return None
 
 
 def update_site_json(new_url):
     content = json.dumps({"url": new_url}, indent=2)
-    encoded = base64.b64encode(content.encode()).decode()
-    sha = get_file_sha(SITE_JSON_PATH)
     payload = {
         "message": f"Update tunnel URL: {new_url}",
-        "content": encoded,
+        "content": base64.b64encode(content.encode()).decode(),
         "branch": BRANCH,
     }
+    sha = get_file_sha(SITE_JSON_PATH)
     if sha:
         payload["sha"] = sha
-    url = f"https://api.github.com/repos/{REPO}/contents/{SITE_JSON_PATH}"
-    r = requests.put(url, headers=HEADERS, json=payload)
-    if r.status_code in (200, 201):
-        print(f"[ok] site.json updated -> {new_url}", flush=True)
+    status, text = http("PUT", f"https://api.github.com/repos/{REPO}/contents/{SITE_JSON_PATH}", payload)
+    if status in (200, 201):
+        log(f"site.json updated -> {new_url}")
     else:
-        print(f"[x] Failed to update: {r.status_code} {r.text}", flush=True)
+        log(f"site.json update failed: {status} {text[:200]}")
+
+
+def write_tunnel_url(url):
+    try:
+        with open(TUNNEL_FILE, "w") as f:
+            f.write(url or "")
+    except Exception as e:
+        log(f"cannot write {TUNNEL_FILE}: {e}")
 
 
 def run_tunnel():
-    print(f"[*] Starting tunnel to localhost:{LOCAL_PORT} ...", flush=True)
+    write_tunnel_url("")
+    log("starting tunnel")
     proc = subprocess.Popen(
         ["ssh", "-T",
          "-o", "StrictHostKeyChecking=no",
+         "-o", "UserKnownHostsFile=/dev/null",
          "-o", "RequestTTY=no",
-         "-o", "ServerAliveInterval=30",
+         "-o", "ExitOnForwardFailure=yes",
+         "-o", "TCPKeepAlive=yes",
+         "-o", "ServerAliveInterval=15",
+         "-o", "ServerAliveCountMax=3",
          "-R", f"80:localhost:{LOCAL_PORT}",
          "nokey@localhost.run"],
         stdout=subprocess.PIPE,
@@ -70,52 +146,46 @@ def run_tunnel():
 
     last_url = None
     for line in proc.stdout:
-        print(line, end="", flush=True)
         m = URL_PATTERN.search(line)
         if m:
             url = m.group(0)
             if url != last_url:
                 last_url = url
-                print(f"\n[ok] Tunnel URL detected: {url}", flush=True)
+                write_tunnel_url(url)
+                log(f"tunnel url {url}")
                 try:
                     update_site_json(url)
                 except Exception as e:
-                    print(f"[x] update crashed: {e}", flush=True)
+                    log(f"update crashed: {e}")
+        elif line.strip():
+            log(f"ssh: {line.strip()}")
 
     proc.wait()
-    print(f"[!] Tunnel process exited (code {proc.returncode})", flush=True)
+    write_tunnel_url("")
+    log(f"tunnel exited (code {proc.returncode})")
     return proc.returncode
-
-
-def forward_output(proc, label):
-    for line in proc.stdout:
-        print(f"[{label}] {line}", end="", flush=True)
 
 
 if __name__ == "__main__":
     if not GITHUB_TOKEN or not REPO:
-        print("[!] Set GITHUB_TOKEN and GITHUB_REPO in .env or environment.", flush=True)
+        log("set GITHUB_TOKEN and GITHUB_REPO in .env to auto-update site.json")
 
-    # Start the relay server.
-    server_proc = subprocess.Popen(
-        [sys.executable, "server.py"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    threading.Thread(target=forward_output, args=(server_proc, "server"), daemon=True).start()
+    # The server owns the screen, so let it write to this same terminal.
+    server_proc = subprocess.Popen([sys.executable, "server.py"])
     time.sleep(1)
+    if server_proc.poll() is not None:
+        print("server.py stopped. Is the port already in use?")
+        sys.exit(1)
 
     try:
         while True:
             try:
                 run_tunnel()
             except KeyboardInterrupt:
-                print("\n[!] Stopped by user.")
                 break
-            print("[!] Restarting tunnel in 5s...", flush=True)
-            time.sleep(5)
+            time.sleep(3)
+    except KeyboardInterrupt:
+        pass
     finally:
         try:
             server_proc.terminate()

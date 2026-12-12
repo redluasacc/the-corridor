@@ -1,30 +1,100 @@
-import asyncio
-import json
-import hashlib
-import base64
-import struct
-import os
-import time
+"""THE CORRIDOR relay server.
 
-def log(msg):
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+Standard-library only. It forwards game messages between players in the same
+room and nothing else, so it is never the cause of gameplay lag.
+
+Run:  python server.py
+"""
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import struct
+import sys
+import time
+import secrets
 
 PORT = int(os.environ.get("PORT", "8765"))
 HOST = os.environ.get("HOST", "0.0.0.0")
+TUNNEL_FILE = os.environ.get("TUNNEL_URL_FILE", "tunnel_url.txt")
 
-# roomCode -> {ws: id}
+MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+# room code -> {writer: peer id}
 rooms = {}
-# ws -> {room, id, isHost}
+# writer -> info
 conns = {}
+# peer id -> writer (O(1) routing)
+by_id = {}
+
+stats = {"in": 0, "out": 0, "bytes_in": 0, "bytes_out": 0, "peak": 0}
+STARTED = time.time()
+
+IS_TTY = sys.stdout.isatty()
 
 
-def make_id():
-    import secrets
-    return secrets.token_hex(8)
+def log(msg):
+    if not IS_TTY:
+        print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
+
+# ---------------------------------------------------------------- ui
+
+def _tunnel_url():
+    try:
+        with open(TUNNEL_FILE, "r") as f:
+            return f.read().strip() or "-"
+    except Exception:
+        return "-"
+
+
+def _lobby_text():
+    parts = []
+    for code in sorted(rooms.keys()):
+        players = len(rooms.get(code, {}))
+        if players <= 0:
+            continue
+        host = any(conns.get(w, {}).get("isHost") for w in rooms[code])
+        parts.append(f"[{code}{'*' if host else ''}:{players}]")
+    return " ".join(parts) if parts else "none"
+
+
+def draw():
+    """Redraw the terminal. Called once a second and on every change."""
+    if not IS_TTY:
+        return
+    up = int(time.time() - STARTED)
+    lines = []
+    lines.append("LOCALHOST.RUN SERVER IS RUNNING!")
+    lines.append(f"server: {HOST}:{PORT}")
+    lines.append(f"tunnel: {_tunnel_url()}")
+    lines.append(f"lobbys: {_lobby_text()}")
+    lines.append("")
+    lines.append(f"players: {len(conns)}   rooms: {len(rooms)}")
+    lines.append(f"messages: {stats['in']} in / {stats['out']} out")
+    lines.append(f"data: {stats['bytes_in'] // 1024} KB in / {stats['bytes_out'] // 1024} KB out")
+    lines.append(f"uptime: {up // 3600:02d}:{(up // 60) % 60:02d}:{up % 60:02d}")
+    lines.append("")
+    lines.append("Ctrl+C to stop.  * = room has the host.")
+    out = "\033[2J\033[H" + "\n".join(lines) + "\n"
+    try:
+        sys.stdout.write(out)
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
+async def ui_loop():
+    while True:
+        await asyncio.sleep(1.0)
+        draw()
+
+
+# ------------------------------------------------------------ websocket
 
 async def ws_handshake(reader, writer):
-    # read http request headers
     data = b""
     while b"\r\n\r\n" not in data:
         chunk = await reader.read(4096)
@@ -46,87 +116,51 @@ async def ws_handshake(reader, writer):
         await writer.drain()
         return None
     key = headers.get("sec-websocket-key", "")
-    accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
-    resp = (
+    accept = base64.b64encode(hashlib.sha1((key + MAGIC).encode()).digest()).decode()
+    writer.write((
         "HTTP/1.1 101 Switching Protocols\r\n"
         "Upgrade: websocket\r\n"
         "Connection: Upgrade\r\n"
-        "Sec-WebSocket-Accept: %s\r\n\r\n" % accept
-    )
-    writer.write(resp.encode())
+        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    ).encode())
     await writer.drain()
-    # extract path
     path = request_line.split(" ")[1] if " " in request_line else "/"
     return path
 
 
 async def read_frame(reader):
-    # returns (opcode, payload_bytes) or None on close/error
     try:
         b1 = await reader.readexactly(1)
         b2 = await reader.readexactly(1)
     except (asyncio.IncompleteReadError, ConnectionError):
         return None
-    fin_opcode = b1[0]
-    opcode = fin_opcode & 0x0F
+    opcode = b1[0] & 0x0F
     masked = (b2[0] & 0x80) != 0
     length = b2[0] & 0x7F
-    if length == 126:
-        ext = await reader.readexactly(2)
-        length = struct.unpack("!H", ext)[0]
-    elif length == 127:
-        ext = await reader.readexactly(8)
-        length = struct.unpack("!Q", ext)[0]
-    if masked:
-        mask = await reader.readexactly(4)
-    else:
-        mask = None
-    payload = await reader.readexactly(length) if length else b""
-    if masked and mask:
+    try:
+        if length == 126:
+            length = struct.unpack("!H", await reader.readexactly(2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", await reader.readexactly(8))[0]
+        mask = await reader.readexactly(4) if masked else None
+        payload = await reader.readexactly(length) if length else b""
+    except (asyncio.IncompleteReadError, ConnectionError):
+        return None
+    if mask:
         payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
     return opcode, payload
 
 
-def encode_text_frame(text):
+def encode_frame(text):
     data = text.encode("utf-8")
-    if len(data) < 126:
-        header = bytes([0x81, len(data)])
-    elif len(data) < 65536:
-        header = bytes([0x81, 126]) + struct.pack("!H", len(data))
+    n = len(data)
+    if n < 126:
+        header = bytes([0x81, n])
+    elif n < 65536:
+        header = bytes([0x81, 126]) + struct.pack("!H", n)
     else:
-        header = bytes([0x81, 127]) + struct.pack("!Q", len(data))
+        header = bytes([0x81, 127]) + struct.pack("!Q", n)
     return header + data
-
-
-async def send_frame(writer, text):
-    writer.write(encode_text_frame(text))
-    await writer.drain()
-
-
-async def send_json(writer, obj):
-    writer.write(encode_text_frame(json.dumps(obj, separators=(",", ":"))))
-    await writer.drain()
-
-
-async def _drain_targets(targets):
-    await asyncio.gather(*[safe_drain(w) for w in targets], return_exceptions=True)
-
-
-async def broadcast_room(room, obj, exclude=None):
-    frame = encode_text_frame(json.dumps(obj, separators=(",", ":")))
-    targets = [w for w in list(rooms.get(room, {}).keys()) if w is not exclude and w in conns]
-    for w in targets:
-        try:
-            w.write(frame)
-        except Exception:
-            pass
-    # Do not await drains here: awaiting a slow client blocks the sender's
-    # message loop and causes large lag/backlog. Drain in the background.
-    if targets:
-        try:
-            asyncio.create_task(_drain_targets(targets))
-        except RuntimeError:
-            pass
 
 
 async def safe_drain(w):
@@ -136,44 +170,66 @@ async def safe_drain(w):
         pass
 
 
+async def drain_all(targets):
+    await asyncio.gather(*[safe_drain(w) for w in targets], return_exceptions=True)
+
+
+async def broadcast(room, msg, exclude=None):
+    frame = encode_frame(json.dumps(msg, separators=(",", ":")))
+    targets = [w for w in list(rooms.get(room, {})) if w is not exclude and w in conns]
+    for w in targets:
+        try:
+            w.write(frame)
+        except Exception:
+            pass
+    stats["out"] += len(targets)
+    stats["bytes_out"] += len(frame) * len(targets)
+    if targets:
+        # Never wait for a slow player before handling the next message.
+        try:
+            asyncio.create_task(drain_all(targets))
+        except RuntimeError:
+            pass
+
+
+# ------------------------------------------------------------- handler
+
 async def handle_conn(reader, writer):
     path = await ws_handshake(reader, writer)
     if path is None:
         writer.close()
         return
-    # parse room from path /?room=CODE or /room/CODE
+
     room = None
     is_host = False
     if "?" in path:
-        qs = path.split("?", 1)[1]
-        for part in qs.split("&"):
+        for part in path.split("?", 1)[1].split("&"):
             if part.startswith("room="):
                 room = part[5:]
             elif part.startswith("host="):
                 is_host = part[5:] in ("1", "true", "yes")
     if room is None:
-        # path /room/CODE
         p = path.strip("/")
-        if p.startswith("room/"):
-            room = p[5:]
-        elif p:
-            room = p
-    if not room:
-        room = "default"
-    room = room.strip()[:32]
+        room = p[5:] if p.startswith("room/") else (p or "default")
+    room = (room or "default").strip()[:32]
 
     try:
         writer.transport.set_nodelay(True)
+        writer.transport.set_write_buffer_limits(high=1 << 16)
     except Exception:
         pass
-    cid = make_id()
+
+    cid = secrets.token_hex(4)
     conns[writer] = {"room": room, "id": cid, "isHost": is_host}
+    by_id[cid] = writer
     rooms.setdefault(room, {})[writer] = cid
     log(f"connect {cid} room={room} peers={len(rooms[room])}")
+    draw()
 
-    # notify existing peers to new client
-    existing = [{"id": conns[w]["id"], "isHost": conns[w]["isHost"]} for w in rooms[room] if w is not writer]
-    await send_json(writer, {"t": "joined", "id": cid, "peers": existing})
+    existing = [{"id": conns[w]["id"], "isHost": conns[w]["isHost"]}
+                for w in rooms[room] if w is not writer]
+    writer.write(encode_frame(json.dumps({"t": "joined", "id": cid, "peers": existing}, separators=(",", ":"))))
+    await writer.drain()
 
     try:
         while True:
@@ -181,49 +237,59 @@ async def handle_conn(reader, writer):
             if res is None:
                 break
             opcode, payload = res
-            if opcode == 0x8:  # close
+            if opcode == 0x8:
                 break
-            if opcode == 0x9:  # ping
+            if opcode == 0x9:
                 writer.write(bytes([0x8A, len(payload)]) + payload)
                 await writer.drain()
                 continue
             if opcode not in (0x1, 0x2):
                 continue
+
+            stats["in"] += 1
+            stats["bytes_in"] += len(payload)
             try:
                 msg = json.loads(payload.decode("utf-8"))
             except Exception:
                 continue
+
             info = conns.get(writer)
             if not info:
                 break
             room = info["room"]
             cid = info["id"]
 
-            # handle join message to set host flag / name
-            if msg.get("t") == "join":
-                if msg.get("isHost"):
-                    info["isHost"] = True
-                log(f"join {cid} room={room} isHost={bool(msg.get('isHost'))}")
-                await broadcast_room(room, {"t": "peerJoin", "from": cid, "id": cid, "isHost": bool(msg.get("isHost"))}, exclude=writer)
+            kind = msg.get("t")
+
+            # Ping: answer at once, never broadcast. The client shows the time.
+            if kind == "ping":
+                writer.write(encode_frame(json.dumps({"t": "pong", "c": msg.get("c")}, separators=(",", ":"))))
+                stats["bytes_out"] += 20
+                await safe_drain(writer)
                 continue
 
-            # routing: if msg has 'to', send only to that peer; else broadcast to room (excluding sender)
+            if kind == "join":
+                if msg.get("isHost"):
+                    info["isHost"] = True
+                draw()
+                await broadcast(room, {"t": "peerJoin", "from": cid, "id": cid,
+                                       "isHost": bool(msg.get("isHost"))}, exclude=writer)
+                continue
+
             target = msg.pop("to", None)
             msg["from"] = cid
-            if target:
-                # find writer for target id
-                dest = None
-                for w, i in rooms.get(room, {}).items():
-                    if i == target:
-                        dest = w
-                        break
-                if dest is not None:
-                    try:
-                        await send_json(dest, msg)
-                    except Exception:
-                        pass
+            dest = by_id.get(target) if target else None
+            if dest is not None and dest in conns and conns[dest]["room"] == room:
+                try:
+                    data = encode_frame(json.dumps(msg, separators=(",", ":")))
+                    dest.write(data)
+                    stats["out"] += 1
+                    stats["bytes_out"] += len(data)
+                    await safe_drain(dest)
+                except Exception:
+                    pass
             else:
-                await broadcast_room(room, msg, exclude=writer)
+                await broadcast(room, msg, exclude=writer)
     except Exception as e:
         log(f"conn error: {e}")
     finally:
@@ -231,12 +297,15 @@ async def handle_conn(reader, writer):
         if info:
             room = info["room"]
             cid = info["id"]
+            by_id.pop(cid, None)
             log(f"disconnect {cid} room={room}")
-            if room in rooms and writer in rooms[room]:
-                del rooms[room][writer]
-            if not rooms.get(room):
-                del rooms[room]
-            await broadcast_room(room, {"t": "peerLeave", "from": cid, "id": cid})
+            r = rooms.get(room)
+            if r and writer in r:
+                del r[writer]
+            if r is not None and not r:
+                rooms.pop(room, None)
+            await broadcast(room, {"t": "peerLeave", "from": cid, "id": cid})
+            draw()
         try:
             writer.close()
             await writer.wait_closed()
@@ -246,10 +315,14 @@ async def handle_conn(reader, writer):
 
 async def main():
     server = await asyncio.start_server(handle_conn, HOST, PORT, limit=1 << 20)
-    log(f"THE CORRIDOR relay server listening on {HOST}:{PORT}")
+    draw()
+    asyncio.create_task(ui_loop())
     async with server:
         await server.serve_forever()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\nstopped.")

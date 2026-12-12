@@ -205,9 +205,12 @@ const NET = {
   active:false, isHost:false,
   room:null, ws:null, send:null, selfId:'', hostId:'',
   roomCode:'', peers:{}, remotePlayers:{}, lobbyPlayers:[],
-  lastInput:0, connecting:false, error:'',
+  lastInput:0, connecting:false, error:'', ping:0,
   lobbyList:[], pendingSounds:[]
 };
+// Remote players are drawn slightly in the past so their movement is smooth
+// even when packets arrive at uneven times.
+const INTERP_MIN=0.06, INTERP_MAX=0.25;
 
 let discoveryRoom=null, discoverySend=null, announceInterval=null;
 let pendingLevelStart=null;
@@ -242,6 +245,7 @@ function initRoom(code,isHost){
   };
   ws.onmessage = (ev) => {
     let data; try { data = JSON.parse(ev.data); } catch(e){ return; }
+    if(data.t==='pong'){ if(typeof data.c==='number') NET.ping=Math.max(0,performance.now()-data.c); return; }
     if(data.t==='joined'){
       console.log('ws joined', data.id);
       NET.active=true;
@@ -254,7 +258,7 @@ function initRoom(code,isHost){
           NET.peers[pe.id]=true;
           if(NET.isHost){
             if(!NET.remotePlayers[pe.id]){
-              NET.remotePlayers[pe.id]={ id:pe.id, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, moving:false, dashT:0, dashAng:0, swingT:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false, rx:100, ry:100, rangle:0 };
+              NET.remotePlayers[pe.id]={ id:pe.id, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, moving:false, dashT:0, dashAng:0, swingT:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false, rx:100, ry:100, rangle:0, buf:[] };
             }
           } else {
             if(pe.isHost) NET.hostId=pe.id;
@@ -289,7 +293,7 @@ function handleIncoming(data,peerId){
     NET.peers[pid]=true;
     if(NET.isHost){
       if(!NET.remotePlayers[pid]){
-        NET.remotePlayers[pid]={id:pid, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, moving:false, dashT:0, dashAng:0, swingT:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false, rx:100, ry:100, rangle:0};
+        NET.remotePlayers[pid]={id:pid, x:100,y:100, angle:0, hp:100,maxHp:100, curSlot:-1, slots:[null,null,null], dmgMul:1, fireCd:0, reloading:0, invuln:0, moving:false, dashT:0, dashAng:0, swingT:0, name:'P'+(Object.keys(NET.remotePlayers).length+2), firing:false, _prevR:false, rx:100, ry:100, rangle:0, buf:[]};
       }
       setTimeout(()=>{ if(NET.active){ netSend({t:'hostinfo',hostId:NET.selfId,roomCode:NET.roomCode}, pid); broadcastLobby(); if(state==='playing') sendLevelStartTo(pid); } }, 50);
     } else {
@@ -393,31 +397,35 @@ function hostStartGame(){
 }
 function hostSendSnapshot(){
   if(!NET.isHost) return;
+  if(state!=='playing') return;
+  // Nobody to sync with: do not spend bandwidth or battery.
+  if(!Object.keys(NET.remotePlayers).length) return;
+  const rd=(v)=>Math.round(v);
   const players=[{
-    id:NET.selfId, x:player.x, y:player.y, angle:player.angle,
-    hp:player.hp, maxHp:player.maxHp,
+    id:NET.selfId, x:rd(player.x), y:rd(player.y), angle:+player.angle.toFixed(2),
+    hp:rd(player.hp), maxHp:player.maxHp,
     curSlot:player.curSlot, slots:player.slots, dmgMul:player.dmgMul,
-    fireCd:player.fireCd, reloading:player.reloading,
-    moving:player.moving, dashT:player.dashT, dashAng:player.dashAng, swingT:player.swingT, invuln:player.invuln,
+    fireCd:+player.fireCd.toFixed(2), reloading:+player.reloading.toFixed(2),
+    moving:player.moving, dashT:+player.dashT.toFixed(2), dashAng:+player.dashAng.toFixed(2), swingT:+player.swingT.toFixed(2), invuln:+player.invuln.toFixed(2),
     name:'HOST'
   }];
   for(const id in NET.remotePlayers){
     const rp=NET.remotePlayers[id];
-    players.push({id, x:rp.x, y:rp.y, angle:rp.angle, hp:rp.hp, maxHp:rp.maxHp,
+    players.push({id, x:rd(rp.x), y:rd(rp.y), angle:+(rp.angle||0).toFixed(2), hp:rd(rp.hp), maxHp:rp.maxHp,
       curSlot:rp.curSlot, slots:rp.slots, dmgMul:rp.dmgMul,
-      fireCd:rp.fireCd, reloading:rp.reloading,
-      moving:rp.moving, dashT:rp.dashT, dashAng:rp.dashAng, swingT:rp.swingT, invuln:rp.invuln,
+      fireCd:+rp.fireCd.toFixed(2), reloading:+rp.reloading.toFixed(2),
+      moving:rp.moving, dashT:+rp.dashT.toFixed(2), dashAng:+rp.dashAng.toFixed(2), swingT:+rp.swingT.toFixed(2), invuln:+rp.invuln.toFixed(2),
       name:rp.name});
   }
   const sounds=NET.pendingSounds.splice(0);
   broadcast({
     t:'snap', players,
-    zombies:zombies.filter(z=>z.hp>0).map(z=>({x:z.x,y:z.y,angle:z.angle,hp:z.hp,maxHp:z.maxHp,brute:z.brute,hat:z.hat,shirt:z.shirt,hurt:z.hurt})),
-    hostages:hostages.map(h=>({x:h.x,y:h.y,angle:h.angle,freed:h.freed,tied:h.tied,hp:h.hp,maxHp:h.maxHp,dead:h.dead,shirt:h.shirt,seed:h.seed})),
-    boss:boss?{x:boss.x,y:boss.y,angle:boss.angle,hp:boss.hp,maxHp:boss.maxHp}:null,
+    zombies:zombies.filter(z=>z.hp>0).map(z=>({x:rd(z.x),y:rd(z.y),angle:+(z.angle||0).toFixed(2),hp:rd(z.hp),maxHp:z.maxHp,brute:z.brute,hat:z.hat,shirt:z.shirt,hurt:+(z.hurt||0).toFixed(2)})),
+    hostages:hostages.map(h=>({x:rd(h.x),y:rd(h.y),angle:+(h.angle||0).toFixed(2),freed:h.freed,tied:h.tied,hp:rd(h.hp),maxHp:h.maxHp,dead:h.dead,shirt:h.shirt,seed:h.seed})),
+    boss:boss?{x:rd(boss.x),y:rd(boss.y),angle:+(boss.angle||0).toFixed(2),hp:rd(boss.hp),maxHp:boss.maxHp}:null,
     bossActive,
-    bullets:bullets.map(b=>({x:b.x,y:b.y,vx:b.vx,vy:b.vy})),
-    pickups:pickups.map(p=>({x:p.x,y:p.y,type:p.type,sub:p.sub,bob:p.bob})),
+    bullets:bullets.map(b=>({x:rd(b.x),y:rd(b.y),vx:rd(b.vx),vy:rd(b.vy)})),
+    pickups:pickups.map(p=>({x:rd(p.x),y:rd(p.y),type:p.type,sub:p.sub,bob:+p.bob.toFixed(1)})),
     exitDoor, phase, stats, money, sounds
   });
 }
@@ -427,10 +435,10 @@ function clientSendInput(){
   const angle=Math.atan2(wy-player.y,wx-player.x);
   NET.send({
     t:'state',
-    x:player.x, y:player.y, angle,
-    hp:player.hp, maxHp:player.maxHp,
+    x:Math.round(player.x), y:Math.round(player.y), angle:+angle.toFixed(2),
+    hp:Math.round(player.hp), maxHp:player.maxHp,
     curSlot:player.curSlot, slots:player.slots, dmgMul:player.dmgMul,
-    moving:player.moving, dashT:player.dashT, dashAng:player.dashAng, swingT:player.swingT, invuln:player.invuln,
+    moving:player.moving, dashT:+player.dashT.toFixed(2), dashAng:+player.dashAng.toFixed(2), swingT:+player.swingT.toFixed(2), invuln:+player.invuln.toFixed(2),
     firing:mouse.down,
     keys:{KeyR:!!keys.KeyR}
   });
@@ -459,6 +467,7 @@ function receiveLevelStart(msg){
   audioSys.startMusic(levelCfg.music||'party');
 }
 function applySnapshot(msg){
+  const nowMs=performance.now();
   for(const p of msg.players){
     if(p.id===NET.selfId){
       player.hp=p.hp; player.maxHp=p.maxHp;
@@ -467,13 +476,31 @@ function applySnapshot(msg){
       player.fireCd=p.fireCd||0; player.reloading=p.reloading||0;
       player.swingT=p.swingT||0; player.invuln=p.invuln||0;
     } else {
-      if(!NET.remotePlayers[p.id]) NET.remotePlayers[p.id]={r:6,speed:110,name:p.name||'P',rx:p.x,ry:p.y,rangle:p.angle||0};
-      Object.assign(NET.remotePlayers[p.id],p);
+      let rp=NET.remotePlayers[p.id];
+      if(!rp){ rp=NET.remotePlayers[p.id]={r:6,speed:110,name:p.name||'P',rx:p.x,ry:p.y,rangle:p.angle||0,buf:[]}; }
+      Object.assign(rp,p);
+      if(!rp.buf) rp.buf=[];
+      if(rp.ping===undefined) rp.ping=nowMs;
+      rp.buf.push({t:nowMs,x:p.x,y:p.y,angle:p.angle||0});
+      if(rp.buf.length>10) rp.buf.shift();
     }
   }
-  zombies=msg.zombies.map(z=>({...z,r:7,speed:0,attackCd:0,chasing:false,alert:0,seed:Math.random()*10,wanderT:0,wx:0,wy:0}));
-  hostages=msg.hostages.map(h=>({...h,r:6,hurt:0,panic:0}));
-  boss=msg.boss?{...msg.boss,r:15,hurt:0,seed:0}:null;
+  // Do not snap enemies to the new packet. Keep drawing them where they are
+  // and glide to the new position over the next frames.
+  const oldZ=zombies, oldH=hostages, oldB=boss;
+  zombies=msg.zombies.map((z,i)=>{
+    const o=oldZ[i];
+    return Object.assign({},z,{r:7,speed:0,attackCd:0,chasing:false,alert:0,seed:Math.random()*10,wanderT:0,wx:0,wy:0,
+      tx:z.x,ty:z.y,
+      x:(o&&o.tx!==undefined)?o.x:z.x, y:(o&&o.tx!==undefined)?o.y:z.y});
+  });
+  hostages=msg.hostages.map((h,i)=>{
+    const o=oldH[i];
+    return Object.assign({},h,{r:6,hurt:0,panic:0,tx:h.x,ty:h.y,
+      x:(o&&o.tx!==undefined)?o.x:h.x, y:(o&&o.tx!==undefined)?o.y:h.y});
+  });
+  boss=msg.boss?Object.assign({},msg.boss,{r:15,hurt:0,seed:0,tx:msg.boss.x,ty:msg.boss.y,
+    x:(oldB&&oldB.tx!==undefined)?oldB.x:msg.boss.x, y:(oldB&&oldB.tx!==undefined)?oldB.y:msg.boss.y}):null;
   bossActive=!!msg.bossActive;
   bullets=msg.bullets.map(b=>({...b,dmg:0,life:1}));
   pickups=msg.pickups.map(p=>({...p}));
@@ -1595,24 +1622,52 @@ function update(dt){
       NET._snapT=(NET._snapT||0)+dt;
       if(NET._snapT>=0.05){ NET._snapT=0; hostSendSnapshot(); }
     } else {
+      // The local player is simulated here, so own movement has zero delay.
       updatePlayer(dt);
-      if(performance.now()-NET.lastInput>20){ NET.lastInput=performance.now(); clientSendInput(); }
+      const nowMs=performance.now();
+      if(nowMs-NET.lastInput>33){ NET.lastInput=nowMs; clientSendInput(); }
+      NET._pingT=(NET._pingT||0)+dt;
+      if(NET._pingT>1.5){ NET._pingT=0; netSend({t:'ping',c:nowMs|0}); }
       updateCamera(dt);
       const wx=cam.x+mouse.x, wy=cam.y+mouse.y;
       player.angle=Math.atan2(wy-player.y,wx-player.x);
     }
-    const _ik=Math.min(1,dt*18);
+    // Smooth other players with a short playback buffer.
+    const nowMs2=performance.now();
+    const _ik=Math.min(1,dt*30);
     for(const _id in NET.remotePlayers){
       const _rp=NET.remotePlayers[_id];
       if(_rp.rx===undefined){ _rp.rx=_rp.x; _rp.ry=_rp.y; _rp.rangle=_rp.angle||0; }
-      _rp.rx += (_rp.x-_rp.rx)*_ik;
-      _rp.ry += (_rp.y-_rp.ry)*_ik;
-      let _da=(_rp.angle||0)-_rp.rangle; while(_da>Math.PI)_da-=Math.PI*2; while(_da<-Math.PI)_da+=Math.PI*2; _rp.rangle += _da*_ik;
+      const buf=_rp.buf;
+      if(buf&&buf.length>=2){
+        const span=(buf[buf.length-1].t-buf[0].t)/Math.max(1,buf.length-1);
+        const delay=Math.min(INTERP_MAX,Math.max(INTERP_MIN,span*1.6))*1000;
+        const target=nowMs2-delay;
+        let a=buf[0], b=buf[buf.length-1];
+        for(let i=0;i<buf.length-1;i++){ if(buf[i].t<=target&&buf[i+1].t>=target){ a=buf[i]; b=buf[i+1]; break; } }
+        let f=(b.t>a.t)?(target-a.t)/(b.t-a.t):1;
+        f=f<0?0:(f>1?1:f);
+        const nx=a.x+(b.x-a.x)*f, ny=a.y+(b.y-a.y)*f;
+        _rp.rx += (nx-_rp.rx)*_ik;
+        _rp.ry += (ny-_rp.ry)*_ik;
+        let da=b.angle-a.angle; while(da>Math.PI)da-=Math.PI*2; while(da<-Math.PI)da+=Math.PI*2;
+        let dd=(a.angle+da*f)-_rp.rangle; while(dd>Math.PI)dd-=Math.PI*2; while(dd<-Math.PI)dd+=Math.PI*2;
+        _rp.rangle += dd*_ik;
+      } else {
+        _rp.rx += (_rp.x-_rp.rx)*_ik;
+        _rp.ry += (_rp.y-_rp.ry)*_ik;
+        let _da=(_rp.angle||0)-_rp.rangle; while(_da>Math.PI)_da-=Math.PI*2; while(_da<-Math.PI)_da+=Math.PI*2; _rp.rangle += _da*_ik;
+      }
       if(_rp.swingT>0) _rp.swingT=Math.max(0,_rp.swingT-dt);
       if(_rp.dashT>0) _rp.dashT=Math.max(0,_rp.dashT-dt);
       if(_rp.invuln>0) _rp.invuln=Math.max(0,_rp.invuln-dt);
       if(_rp.fireCd>0) _rp.fireCd=Math.max(0,_rp.fireCd-dt);
     }
+    // Glide enemies to their new packet positions instead of jumping.
+    const _kw=Math.min(1,dt*22);
+    for(let i=0;i<zombies.length;i++){ const z=zombies[i]; if(z.tx!==undefined){ z.x+=(z.tx-z.x)*_kw; z.y+=(z.ty-z.y)*_kw; } }
+    for(let i=0;i<hostages.length;i++){ const h=hostages[i]; if(h.tx!==undefined){ h.x+=(h.tx-h.x)*_kw; h.y+=(h.ty-h.y)*_kw; } }
+    if(boss&&boss.tx!==undefined){ boss.x+=(boss.tx-boss.x)*_kw; boss.y+=(boss.ty-boss.y)*_kw; }
     return;
   }
 
@@ -2574,7 +2629,7 @@ function renderHUD(){
     ctx.fillStyle='rgba(0,0,0,0.55)'; ctx.fillRect(bx,netBoxY,boxW,14);
     ctx.fillStyle='#7dff9d'; ctx.fillRect(bx+5,netBoxY+4,3,6);
     text('CO-OP',bx+12,netBoxY+3,'#7dff9d',8,'left');
-    text((1+Object.keys(NET.remotePlayers).length)+' P',bx+boxW-8,netBoxY+3,'#ffffff',8,'right');
+    text((1+Object.keys(NET.remotePlayers).length)+'P '+(NET.ping?Math.round(NET.ping)+'ms':''),bx+boxW-6,netBoxY+3,'#9d8bc0',7,'right');
   }
   if(!inCar){
     ctx.strokeStyle='rgba(255,255,255,0.75)'; ctx.lineWidth=1;
