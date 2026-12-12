@@ -385,7 +385,8 @@ function handleIncoming(data,peerId){
       if(!rp._hpLock||performance.now()>rp._hpLock) rp.hp=data.downed?0:data.hp;
       rp.curSlot=data.curSlot;
       if(!rp._slotsLock||performance.now()>rp._slotsLock){ rp.slots=data.slots; rp.dmgMul=data.dmgMul; }
-      rp.moving=!!data.moving; rp.dashT=data.dashT||0; rp.dashAng=data.dashAng||0; rp.swingT=data.swingT||0; rp.invuln=data.invuln||0;
+      rp.moving=!!data.moving; rp.dashT=data.dashT||0; rp.dashAng=data.dashAng||0; rp.swingT=data.swingT||0;
+      if(!rp._hpLock||performance.now()>rp._hpLock) rp.invuln=data.invuln||0;
       if(data.keys && data.keys.KeyR && !rp._prevR) startReloadFor(rp);
       rp._prevR = !!(data.keys && data.keys.KeyR);
       rp.firing=!!data.firing;
@@ -2045,6 +2046,7 @@ function hurtPlayer(dmg,fromX,fromY){
 function hurtRemotePlayer(rp,dmg,fromX,fromY){
   if(rp.invuln>0) return;
   rp.hp-=dmg; rp.invuln=0.55; shake=Math.min(shake+2,6);
+  rp._hpLock=performance.now()+900;
   audioSys.sfx.hitPlayer(); NET.pendingSounds.push({type:'hitPlayer'});
   if(rp.hp<=0){
     rp.hp=0; rp.downed=true; rp.downedT=15; rp.invuln=0;
@@ -2070,6 +2072,7 @@ function pvpEnd(byId){
 function pvpDamage(victim,dmg,dirX,dirY,byId){
   if(!victim||victim.invuln>0) return;
   victim.hp-=dmg; victim.invuln=0.35;
+  if(victim!==player) victim._hpLock=performance.now()+900;
   audioSys.sfx.hitPlayer(); NET.pendingSounds.push({type:'hitPlayer'});
   if(victim.hp>0) return;
   victim.hp=0;
