@@ -117,7 +117,10 @@ const audioSys=(function(){
       if(t==='axe'){ noise(0.08,0.15,900); tone(120,0.08,'sawtooth',0.12); }
       else if(t==='pistol'){ tone(300,0.05,'square',0.22); noise(0.05,0.18,1400); }
       else if(t==='shotgun'){ tone(140,0.14,'sawtooth',0.32); noise(0.15,0.30,900); }
-      else if(t==='ak47'){ tone(240,0.06,'square',0.20); noise(0.05,0.20,1700); }
+             else if(t==='ak47'){ tone(240,0.06,'square',0.20); noise(0.05,0.20,1700); }
+       else if(t==='smg'){ tone(320,0.03,'square',0.16); noise(0.03,0.12,2000); }
+       else if(t==='sniper'){ tone(180,0.12,'sawtooth',0.30); noise(0.10,0.22,800); }
+       else if(t==='bat'){ tone(120,0.08,'square',0.24); }
     },
     hitZombie(){ noise(0.07,0.22,800); tone(90,0.05,'square',0.12); },
     hitPlayer(){ tone(180,0.15,'sawtooth',0.30); noise(0.12,0.20,600); },
@@ -535,7 +538,7 @@ function startArena(){
     PVP.scores[id]=PVP.scores[id]||0;
   }
   PVP.scores[NET.selfId]=PVP.scores[NET.selfId]||0;
-  const loot=[['gun','pistol'],['gun','shotgun'],['gun','ak47'],['ammo','shotgun'],['ammo','ak47'],['ammo','pistol'],['health',null],['health',null],['gun','shotgun'],['ammo','ak47']];
+     const loot=[['gun','pistol'],['gun','shotgun'],['gun','ak47'],['gun','smg'],['gun','sniper'],['gun','bat'],['ammo','shotgun'],['ammo','ak47'],['ammo','smg'],['ammo','pistol'],['health',null],['health',null],['gun','shotgun'],['ammo','ak47']];
   for(let i=0;i<loot.length;i++){
     for(let t=0;t<30;t++){
       const q=randomFloorInRoom(pick(rooms));
@@ -1098,7 +1101,10 @@ const WEAPONS={
   axe:{name:'AXE',melee:true,dmg:65,rate:0.42,range:32,arc:1.30,kick:2.5},
   pistol:{name:'PISTOL',dmg:34,rate:0.20,spread:0.035,pellets:1,mag:12,reload:0.85,speed:560,kick:1.6,rmax:120,box:24},
   shotgun:{name:'SHOTGUN',dmg:15,rate:0.72,spread:0.155,pellets:8,mag:6,reload:1.50,speed:480,kick:5.0,rmax:48,box:8},
-  ak47:{name:'AK-47',dmg:22,rate:0.095,spread:0.070,pellets:1,mag:30,reload:1.55,speed:640,kick:1.9,rmax:210,box:60}
+  ak47:{name:'AK-47',dmg:22,rate:0.095,spread:0.070,pellets:1,mag:30,reload:1.55,speed:640,kick:1.9,rmax:210,box:60},
+  smg:{name:'SMG',dmg:12,rate:0.060,spread:0.090,pellets:1,mag:40,reload:1.20,speed:600,kick:1.2,rmax:160,box:40},
+  sniper:{name:'SNIPER',dmg:90,rate:0.900,spread:0.005,pellets:1,mag:5,reload:2.10,speed:900,kick:6.0,rmax:320,box:12},
+  bat:{name:'BAT',melee:true,dmg:55,rate:0.30,range:34,arc:1.35,kick:2.0}
 };
 const LEVELS=[
   {id:0,name:'THE CLUB',mode:'rescue',mapW:88,mapH:60,roomCount:16,zPerRoom:[1,2],brute:0.12,hostages:5,tied:false,boss:false,bossHp:0,music:'party',intro:'intro1',mid:'mid1',outro:'outro1',reward:60},
@@ -1145,6 +1151,7 @@ let levelIndex=0,levelCfg=null,phase='clear';
 let stats={kills:0,rescued:0,totalH:0,bossKilled:false};
 let cutscene=null,pendingCutscene=null,levelClearTimer=0;
 let menuSel=0,menuItems=[],mpMenuSel=0,joinInput='';
+let endingChoice=0,endingResult=null;
 let checkpoint={mission:0,cityUnlocked:false},money=0,upgrades={maxHp:0,speed:0,damage:0};
 let pauseSel=0,pauseSub='main',prevState='playing',settingsSel=0;
 const PAUSE_ITEMS=[{id:'resume',label:'RESUME'},{id:'map',label:'MAP'},{id:'inventory',label:'INVENTORY'},{id:'settings',label:'SETTINGS'},{id:'quit',label:'QUIT TO MENU'}];
@@ -1397,8 +1404,10 @@ function spawnMission(cfg){
   }
   placePickup('gun','pistol'); placePickup('gun','pistol');
   placePickup('gun','shotgun'); placePickup('gun','ak47');
+  placePickup('gun','smg'); placePickup('gun','sniper'); placePickup('gun','bat');
   placePickup('ammo','pistol'); placePickup('ammo','pistol');
   placePickup('ammo','shotgun'); placePickup('ammo','ak47');
+  placePickup('ammo','smg'); placePickup('ammo','sniper');
   placePickup('health',null); placePickup('health',null);
   if(cfg.tied){ placePickup('knife',null); placePickup('knife',null); }
   if(cfg.boss&&bossRoom){
@@ -1588,6 +1597,9 @@ function onKeyPress(code){
   if(state==='menu'){
     if(code==='ArrowUp'){ menuSel=(menuSel+menuItems.length-1)%menuItems.length; audioSys.sfx.uiClick(); return; }
     if(code==='ArrowDown'){ menuSel=(menuSel+1)%menuItems.length; audioSys.sfx.uiClick(); return; }
+    if(code==='Digit1'){ buyUpgrade('maxHp'); return; }
+    if(code==='Digit2'){ buyUpgrade('speed'); return; }
+    if(code==='Digit3'){ buyUpgrade('damage'); return; }
     if(code==='Enter'||code==='Space'){
       audioSys.sfx.uiSelect();
       const item=menuItems[menuSel];
@@ -1682,7 +1694,19 @@ function onKeyPress(code){
   }
 
   if(state==='won'){
-    if(code==='Enter'||code==='Space'){ audioSys.sfx.uiSelect(); state='menu'; updateMenuItems(); audioSys.startMusic('menu'); }
+    if(code==='Enter'||code==='Space'){ audioSys.sfx.uiSelect(); state='ending'; endingChoice=0; endingResult=null; }
+    return;
+  }
+  if(state==='ending'){
+    if(code==='Digit1'||code==='ArrowLeft'){ endingChoice=0; audioSys.sfx.uiClick(); return; }
+    if(code==='Digit2'||code==='ArrowRight'){ endingChoice=1; audioSys.sfx.uiClick(); return; }
+    if(code==='Enter'||code==='Space'){
+      audioSys.sfx.uiSelect();
+      endingResult=endingChoice===0?'cure':'burn';
+      checkpoint={mission:0,cityUnlocked:false}; money=0; upgrades={maxHp:0,speed:0,damage:0};
+      runStats={kills:0,rescued:0,levels:0,time:0};
+      state='menu'; updateMenuItems(); audioSys.startMusic('menu');
+    }
     return;
   }
 
@@ -1794,6 +1818,15 @@ window.addEventListener('keydown', function(e){
   }
 });
 
+function buyUpgrade(id){
+  const lvl=upgrades[id]||0;
+  if(lvl>=5){ audioSys.sfx.error(); return; }
+  const cost=(id==='maxHp'?50:id==='speed'?40:60)*(lvl+1);
+  if(money<cost){ audioSys.sfx.error(); return; }
+  money-=cost; upgrades[id]=lvl+1;
+  if(player){ player.maxHp=100+upgrades.maxHp*20; if(player.hp>player.maxHp) player.hp=player.maxHp; player.speed=110+upgrades.speed*11; player.dmgMul=1+upgrades.damage*0.1; }
+  audioSys.sfx.uiSelect(); scheduleSave();
+}
 function updateMenuItems(){
   menuItems=[];
   if(checkpoint.mission>0&&checkpoint.mission<LEVELS.length) menuItems.push({id:'continue',label:'CONTINUE — MISSION '+(checkpoint.mission+1)});
@@ -1818,34 +1851,34 @@ function startReloadFor(p){
 }
 function startReload(){ startReloadFor(player); }
 
-function fireForPlayer(p){
-  if(p.curSlot<0){
-    const w=WEAPONS.axe;
-    p.fireCd=w.rate; p.swingT=0.18;
-    shake=Math.min(shake+w.kick,7);
-    audioSys.sfx.shoot('axe'); NET.pendingSounds.push({type:'shoot',arg:'axe'});
-    alertNearby(p.x,p.y,140);
-    for(let i=0;i<zombies.length;i++){
-      const z=zombies[i]; if(z.hp<=0) continue;
-      const d=Math.sqrt(dist2(z.x,z.y,p.x,p.y));
-      if(d>w.range+z.r) continue;
-      let a=Math.atan2(z.y-p.y,z.x-p.x)-p.angle;
-      while(a>Math.PI)a-=Math.PI*2; while(a<-Math.PI)a+=Math.PI*2;
-      if(Math.abs(a)>w.arc) continue;
-      hurtZombie(z,w.dmg*p.dmgMul,Math.cos(p.angle),Math.sin(p.angle));
-    }
-    if(boss){
-      const d=Math.sqrt(dist2(boss.x,boss.y,p.x,p.y));
-      if(d<w.range+boss.r){
-        let a=Math.atan2(boss.y-p.y,boss.x-p.x)-p.angle;
-        while(a>Math.PI)a-=Math.PI*2; while(a<-Math.PI)a+=Math.PI*2;
-        if(Math.abs(a)<w.arc) hurtBoss(w.dmg*p.dmgMul);
-      }
-    }
-    return;
+function meleeSwing(p,w){
+  p.fireCd=w.rate; p.swingT=0.18;
+  shake=Math.min(shake+w.kick,7);
+  audioSys.sfx.shoot(w.name.toLowerCase()); NET.pendingSounds.push({type:'shoot',arg:w.name.toLowerCase()});
+  alertNearby(p.x,p.y,140);
+  for(let i=0;i<zombies.length;i++){
+    const z=zombies[i]; if(z.hp<=0) continue;
+    const d=Math.sqrt(dist2(z.x,z.y,p.x,p.y));
+    if(d>w.range+z.r) continue;
+    let a=Math.atan2(z.y-p.y,z.x-p.x)-p.angle;
+    while(a>Math.PI)a-=Math.PI*2; while(a<-Math.PI)a+=Math.PI*2;
+    if(Math.abs(a)>w.arc) continue;
+    hurtZombie(z,w.dmg*p.dmgMul,Math.cos(p.angle),Math.sin(p.angle));
   }
+  if(boss){
+    const d=Math.sqrt(dist2(boss.x,boss.y,p.x,p.y));
+    if(d<w.range+boss.r){
+      let a=Math.atan2(boss.y-p.y,boss.x-p.x)-p.angle;
+      while(a>Math.PI)a-=Math.PI*2; while(a<-Math.PI)a+=Math.PI*2;
+      if(Math.abs(a)<w.arc) hurtBoss(w.dmg*p.dmgMul);
+    }
+  }
+}
+function fireForPlayer(p){
+  if(p.curSlot<0){ meleeSwing(p,WEAPONS.axe); return; }
   const g=p.slots[p.curSlot]; if(!g) return;
   const w=WEAPONS[g.type];
+  if(w.melee){ meleeSwing(p,w); return; }
   if(g.mag<=0){ startReloadFor(p); return; }
   g.mag--; p.fireCd=w.rate;
   audioSys.sfx.shoot(g.type); NET.pendingSounds.push({type:'shoot',arg:g.type});
@@ -2559,6 +2592,7 @@ function render(){
   if(state==='dead') renderDead();
   if(state==='levelclear') renderLevelClear();
   if(state==='won') renderWon();
+  if(state==='ending') renderEnding();
   if(state==='pvpwin') renderPvpWin();
   if(CHAT.on||CHAT.msgs.length) renderChat();
 }
@@ -2600,6 +2634,10 @@ function renderMenu(){
     }
     text(menuItems[i].label,W/2,y+2,sel?'#ffffff':'#8f7bb8',sel?10:9,'center');
   }
+  const uy=128+menuItems.length*22+8;
+  text('UPGRADES (1 HP  2 SPEED  3 DAMAGE)',W/2,uy,'#c9a6ff',7,'center');
+  const hc=50*((upgrades.maxHp||0)+1), sc=40*((upgrades.speed||0)+1), dc=60*((upgrades.damage||0)+1);
+  text('HP Lv'+(upgrades.maxHp||0)+'/5  $'+hc+'   SPD Lv'+(upgrades.speed||0)+'/5  $'+sc+'   DMG Lv'+(upgrades.damage||0)+'/5  $'+dc,W/2,uy+11,'#8f7bb8',6,'center');
   text('↑ ↓  NAVIGATE     ENTER  SELECT',W/2,H-20,'#4a3a66',8,'center');
 }
 
@@ -3016,7 +3054,7 @@ function drawPickup(p){
   else if(p.type==='ammo'){ ctx.fillStyle='#2a3446'; ctx.fillRect(-5,-4,10,8); ctx.fillStyle='#ffd75f';
     ctx.fillRect(-3,-1,2,3); ctx.fillRect(0,-1,2,3); ctx.fillRect(3,-1,2,3); }
   else if(p.type==='gun'){ ctx.fillStyle='#3a2a1a'; ctx.fillRect(-7,-4,14,8); ctx.fillStyle='#0e1018';
-    if(p.sub==='shotgun') ctx.fillRect(-5,-2,11,3); else if(p.sub==='ak47') ctx.fillRect(-5,-1.5,11,3); else ctx.fillRect(-4,-1,9,2); }
+    if(p.sub==='shotgun') ctx.fillRect(-5,-2,11,3); else if(p.sub==='ak47') ctx.fillRect(-5,-1.5,11,3); else if(p.sub==='smg') ctx.fillRect(-5,-1.5,9,3); else if(p.sub==='sniper') ctx.fillRect(-5,-1,14,2); else if(p.sub==='bat'){ ctx.fillStyle='#4a3320'; ctx.fillRect(-5,-1,10,2); ctx.fillStyle='#0e1018'; ctx.fillRect(5,-2,3,4); } else ctx.fillRect(-4,-1,9,2); }
   ctx.restore();
 }
 function drawPlayer(){
@@ -3037,7 +3075,11 @@ function drawPlayer(){
   } else {
     const g=p.slots[p.curSlot];
     if(g){ ctx.fillStyle='#0e1018';
-      if(g.type==='shotgun'||g.type==='ak47') ctx.fillRect(4,-1.5,11,3); else ctx.fillRect(4,-1,6,2); }
+      if(g.type==='shotgun'||g.type==='ak47') ctx.fillRect(4,-1.5,11,3);
+    else if(g.type==='smg') ctx.fillRect(4,-1.5,9,3);
+    else if(g.type==='sniper') ctx.fillRect(4,-1,14,2);
+    else if(g.type==='bat'){ ctx.fillStyle='#4a3320'; ctx.fillRect(4,-1,10,2); ctx.fillStyle='#9aa6b4'; ctx.fillRect(14,-2,3,4); }
+    else ctx.fillRect(4,-1,6,2); }
   }
   ctx.fillStyle='#f4f2ee'; ctx.beginPath(); ctx.arc(0,0,4.6,0,Math.PI*2); ctx.fill();
   ctx.fillStyle='#0a0912'; ctx.fillRect(1.5,-3.0,2.0,2.0); ctx.fillRect(1.5,1.0,2.0,2.0); ctx.fillRect(2.6,-0.6,1.6,1.2);
@@ -3304,6 +3346,16 @@ function renderWon(){
   text('RUN: '+runStats.kills+' KILLS  •  '+runStats.rescued+' SAVED  •  '+Math.round(runStats.time)+'s',W/2,H/2+6,'#8f7bb8',7,'center');
   text('ALL MISSIONS CLEARED — NIGHT OVER',W/2,H/2+22,'#ff5fa2',9,'center');
   text('PRESS ENTER',W/2,H/2+64,'#ffffff',9,'center');
+}
+
+function renderEnding(){
+  ctx.fillStyle='rgba(4,10,20,0.92)'; ctx.fillRect(0,0,W,H);
+  text('THE LAST CHOICE',W/2,H/2-70,'#d9b8ff',16,'center');
+  text('The source of the outbreak is in front of you.',W/2,H/2-44,'#8f7bb8',8,'center');
+  text('1  CURE THE CITY  (save everyone, keep the mask)',W/2,H/2-10,endingChoice===0?'#ffffff':'#6b4f96',8,'center');
+  text('2  BURN IT DOWN  (end it all, no survivors)',W/2,H/2+8,endingChoice===1?'#ffffff':'#6b4f96',8,'center');
+  if(endingResult){ text(endingResult==='cure'?'You walk into the light with the mask on.':'The docks burn. The night ends.',W/2,H/2+36,'#7dff9d',9,'center'); }
+  text('ENTER  CONFIRM',W/2,H-20,'#4a3a66',8,'center');
 }
 
 /* ============================================================
