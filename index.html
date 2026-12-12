@@ -418,13 +418,17 @@ function hostSendSnapshot(){
       name:rp.name});
   }
   const sounds=NET.pendingSounds.splice(0);
+  // Only send what a player can nearly see. This keeps the phone's uplink free.
+  const eye=[{x:player.x,y:player.y}];
+  for(const id in NET.remotePlayers){ const rp=NET.remotePlayers[id]; eye.push({x:rp.x,y:rp.y}); }
+  const near=(x,y)=>{ for(let i=0;i<eye.length;i++){ const dx=x-eye[i].x, dy=y-eye[i].y; if(dx*dx+dy*dy<520*520) return true; } return false; };
   broadcast({
     t:'snap', players,
-    zombies:zombies.filter(z=>z.hp>0).map(z=>({x:rd(z.x),y:rd(z.y),angle:+(z.angle||0).toFixed(2),hp:rd(z.hp),maxHp:z.maxHp,brute:z.brute,hat:z.hat,shirt:z.shirt,hurt:+(z.hurt||0).toFixed(2)})),
+    zombies:zombies.filter(z=>z.hp>0&&near(z.x,z.y)).map(z=>({x:rd(z.x),y:rd(z.y),angle:+(z.angle||0).toFixed(2),hp:rd(z.hp),maxHp:z.maxHp,brute:z.brute,hat:z.hat,shirt:z.shirt,hurt:+(z.hurt||0).toFixed(2)})),
     hostages:hostages.map(h=>({x:rd(h.x),y:rd(h.y),angle:+(h.angle||0).toFixed(2),freed:h.freed,tied:h.tied,hp:rd(h.hp),maxHp:h.maxHp,dead:h.dead,shirt:h.shirt,seed:h.seed})),
     boss:boss?{x:rd(boss.x),y:rd(boss.y),angle:+(boss.angle||0).toFixed(2),hp:rd(boss.hp),maxHp:boss.maxHp}:null,
     bossActive,
-    bullets:bullets.map(b=>({x:rd(b.x),y:rd(b.y),vx:rd(b.vx),vy:rd(b.vy)})),
+    bullets:bullets.filter(b=>near(b.x,b.y)).map(b=>({x:rd(b.x),y:rd(b.y),vx:rd(b.vx),vy:rd(b.vy)})),
     pickups:pickups.map(p=>({x:rd(p.x),y:rd(p.y),type:p.type,sub:p.sub,bob:+p.bob.toFixed(1)})),
     exitDoor, phase, stats, money, sounds
   });

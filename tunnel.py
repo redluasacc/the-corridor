@@ -27,6 +27,9 @@ SITE_JSON_PATH = os.getenv("SITE_JSON_PATH", "site.json")
 LOCAL_PORT = int(os.getenv("LOCAL_PORT", "8765"))
 TUNNEL_FILE = os.getenv("TUNNEL_URL_FILE", "tunnel_url.txt")
 LOG_FILE = "tunnel.log"
+# "cloudflared" is faster than "localhostrun". Set TUNNEL=localhostrun to
+# switch back.
+TUNNEL = os.getenv("TUNNEL", "cloudflared").strip().lower()
 
 HEADERS = {
     "Authorization": f"Bearer {GITHUB_TOKEN}",
@@ -34,7 +37,8 @@ HEADERS = {
     "X-GitHub-Api-Version": "2022-11-28",
 }
 
-URL_PATTERN = re.compile(r"https://[a-z0-9]+(?:\.app)?\.lhr\.(?:life|rocks)")
+URL_PATTERN = re.compile(r"https://[a-z0-9]+\.trycloudflare\.com")
+LHR_PATTERN = re.compile(r"https://[a-z0-9]+(?:\.app)?\.lhr\.(?:life|rocks)")
 
 # pycurl is much lighter than requests, but it is optional: if it is not
 # installed the script still works with urllib (standard library).
@@ -124,29 +128,47 @@ def write_tunnel_url(url):
         log(f"cannot write {TUNNEL_FILE}: {e}")
 
 
+def tunnel_cmd(provider):
+    if provider == "localhostrun":
+        return (["ssh", "-T",
+                 "-o", "StrictHostKeyChecking=no",
+                 "-o", "UserKnownHostsFile=/dev/null",
+                 "-o", "RequestTTY=no",
+                 "-o", "ExitOnForwardFailure=yes",
+                 "-o", "TCPKeepAlive=yes",
+                 "-o", "ServerAliveInterval=15",
+                 "-o", "ServerAliveCountMax=3",
+                 "-R", f"80:localhost:{LOCAL_PORT}",
+                 "nokey@localhost.run"], LHR_PATTERN)
+    # Cloudflare quick tunnel: free, no account, real edge network.
+    return (["cloudflared", "tunnel", "--url", f"http://localhost:{LOCAL_PORT}",
+             "--no-autoupdate", "--protocol", "http2"], URL_PATTERN)
+
+
+PROVIDER = TUNNEL
+
+
 def run_tunnel():
+    global PROVIDER
     write_tunnel_url("")
-    log("starting tunnel")
-    proc = subprocess.Popen(
-        ["ssh", "-T",
-         "-o", "StrictHostKeyChecking=no",
-         "-o", "UserKnownHostsFile=/dev/null",
-         "-o", "RequestTTY=no",
-         "-o", "ExitOnForwardFailure=yes",
-         "-o", "TCPKeepAlive=yes",
-         "-o", "ServerAliveInterval=15",
-         "-o", "ServerAliveCountMax=3",
-         "-R", f"80:localhost:{LOCAL_PORT}",
-         "nokey@localhost.run"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
+    provider = PROVIDER
+    cmd, pattern = tunnel_cmd(provider)
+    log(f"starting tunnel provider={provider}")
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+    except FileNotFoundError:
+        if provider == "cloudflared":
+            log("cloudflared not found, falling back to localhostrun")
+            cmd, pattern = tunnel_cmd("localhostrun")
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, bufsize=1)
+        else:
+            raise
 
     last_url = None
     for line in proc.stdout:
-        m = URL_PATTERN.search(line)
+        m = pattern.search(line)
         if m:
             url = m.group(0)
             if url != last_url:
@@ -163,7 +185,7 @@ def run_tunnel():
     proc.wait()
     write_tunnel_url("")
     log(f"tunnel exited (code {proc.returncode})")
-    return proc.returncode
+    return last_url
 
 
 if __name__ == "__main__":
@@ -178,11 +200,18 @@ if __name__ == "__main__":
         sys.exit(1)
 
     try:
+        quick_fails = 0
         while True:
+            t0 = time.time()
             try:
-                run_tunnel()
+                url = run_tunnel()
             except KeyboardInterrupt:
                 break
+            quick_fails = quick_fails + 1 if (not url and time.time() - t0 < 20) else 0
+            if quick_fails >= 2 and PROVIDER == "cloudflared":
+                log("cloudflared is not working here, using localhostrun for now")
+                PROVIDER = "localhostrun"
+                quick_fails = 0
             time.sleep(3)
     except KeyboardInterrupt:
         pass
