@@ -268,6 +268,22 @@ async def handle_conn(reader, writer):
                 await safe_drain(writer)
                 continue
 
+            # Host may remove a player. Close that socket; the room gets peerLeave.
+            if kind == "kick":
+                if info.get("isHost"):
+                    target_id = str(msg.get("id") or "")
+                    tw = by_id.get(target_id)
+                    if tw is not None and tw is not writer and conns.get(tw, {}).get("room") == room:
+                        log(f"kick {target_id} room={room}")
+                        try:
+                            tw.write(bytes([0x88, 0x02]) + struct.pack("!H", 4001))
+                            asyncio.create_task(safe_drain(tw))
+                            tw.close()
+                        except Exception:
+                            pass
+                await asyncio.sleep(0)
+                continue
+
             if kind == "join":
                 if msg.get("isHost"):
                     info["isHost"] = True
