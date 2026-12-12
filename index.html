@@ -873,8 +873,9 @@ function updateMouse(e){
   mouse.x=(e.clientX-r.left)/r.width*W;
   mouse.y=(e.clientY-r.top)/r.height*H;
 }
-cvs.addEventListener('mousemove',updateMouse);
+cvs.addEventListener('mousemove',e=>{ if(TOUCH.on&&touchActive) return; updateMouse(e); });
 cvs.addEventListener('mousedown',e=>{
+  if(TOUCH.on&&touchActive) return;
   if(e.button!==0) return;
   audioSys.ensure();
   cvs.focus();
@@ -882,7 +883,7 @@ cvs.addEventListener('mousedown',e=>{
   mouse.down=true;
   onMouseDown();
 });
-window.addEventListener('mouseup',e=>{ if(e.button===0) mouse.down=false; });
+window.addEventListener('mouseup',e=>{ if(TOUCH.on&&touchActive) return; if(e.button===0) mouse.down=false; });
 cvs.addEventListener('contextmenu',e=>e.preventDefault());
 
 /* ------------------------------------------------------------
@@ -897,6 +898,12 @@ const TOUCH_BTNS=[{id:'use',label:'E',x:W-36,y:H-58,w:28,h:24},
                   {id:'chat',label:'T',x:W-36,y:H-90,w:28,h:24},
                   {id:'pause',label:'II',x:W/2-11,y:4,w:22,h:13}];
 
+// Touch helpers: avoid synthetic mouse events on phones and stuck sticks.
+let touchActive=false, touchActiveTimer=null;
+function markTouchActive(){ touchActive=true; if(touchActiveTimer) clearTimeout(touchActiveTimer); touchActiveTimer=setTimeout(()=>{ touchActive=false; },400); }
+function resetTouch(){ TOUCH.moveId=null; TOUCH.aimId=null; TOUCH.btnId=null; TOUCH.mvx=0; TOUCH.mvy=0; TOUCH.mag=0; TOUCH.dash=false; }
+window.addEventListener('blur', resetTouch);
+document.addEventListener('visibilitychange', ()=>{ if(document.hidden) resetTouch(); });
 if(('ontouchstart' in window)||navigator.maxTouchPoints>0){
   TOUCH.on=true;
   document.body.classList.add('touch');
@@ -1007,12 +1014,14 @@ function touchTap(x,y){
 
 cvs.addEventListener('touchstart',e=>{
   if(e.cancelable) e.preventDefault();
+  markTouchActive();
   audioSys.ensure(); goFullscreen();
   for(let ti=0;ti<e.changedTouches.length;ti++){
     const t=e.changedTouches[ti];
     const p=touchPt(t);
     const btn=touchBtnAt(p.x,p.y);
     if(btn&&(state==='playing'||state==='paused')){ TOUCH.btnId=t.identifier; doTouchBtn(btn.id); continue; }
+    if(btn) continue;
     if(state==='playing'){
       if(p.x<W/2){
         if(TOUCH.moveId===null){
@@ -1720,6 +1729,8 @@ function onMouseDown(){
     mouse.down=false; return;
   }
   if(state==='menu'){
+    const _mi=Math.floor((mouse.y-128)/22);
+    if(_mi>=0&&_mi<menuItems.length) menuSel=_mi;
     audioSys.sfx.uiSelect();
     const item=menuItems[menuSel];
     if(item.id==='newgame'){
@@ -1739,7 +1750,13 @@ function onMouseDown(){
   if(state==='howto'){ state='menu'; updateMenuItems(); return; }
   if(state==='levelclear'){ onKeyPress('Enter'); return; }
   if(state==='dead'||state==='won'){ onKeyPress('Enter'); return; }
-  if(state==='paused'){ onKeyPress('Enter'); return; }
+  if(state==='paused'){
+    if(pauseSub==='main'){
+      const _pi=Math.floor((mouse.y-69)/22);
+      if(_pi>=0&&_pi<PAUSE_ITEMS.length) pauseSel=_pi;
+    }
+    onKeyPress('Enter'); return;
+  }
 }
 
 window.addEventListener('keydown', function(e){
@@ -2042,6 +2059,7 @@ function giveGun(type,p){
    UPDATE
    ============================================================ */
 function update(dt){
+  if(state!=='playing') resetTouch();
   if(state==='loading'){
     loadT+=dt;
     if(loadT>2.2){ state='menu'; updateMenuItems(); audioSys.startMusic('menu'); }
