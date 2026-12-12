@@ -17,20 +17,27 @@
 const _qp = new URLSearchParams(location.search);
 let WS_SERVER = _qp.get('server') || localStorage.getItem('wsServer') || 'ws://localhost:8765';
 
-// Load tunnel URL before the game starts (top-level await is allowed in modules).
-try {
-  const ac = new AbortController();
-  const to = setTimeout(()=>ac.abort(), 5000);
-  const r = await fetch('./site.json', {cache:'no-store', signal: ac.signal});
-  clearTimeout(to);
-  if(r.ok){
-    const j = await r.json();
-    if(j && typeof j.url === 'string' && j.url.trim()){
-      WS_SERVER = j.url.trim();
-      try { localStorage.setItem('wsServer', WS_SERVER); } catch(e){}
-    }
+// Load the current tunnel URL before the game starts. A fresh query string
+// stops the GitHub Pages cache from serving an old, dead address.
+async function loadServerUrl(){
+  for(let i=0;i<3;i++){
+    try {
+      const ac = new AbortController();
+      const to = setTimeout(()=>ac.abort(), 5000);
+      const r = await fetch('./site.json?t=' + Date.now(), {cache:'no-store', signal: ac.signal});
+      clearTimeout(to);
+      if(r.ok){
+        const j = await r.json();
+        if(j && typeof j.url === 'string' && j.url.trim()) return j.url.trim();
+      }
+    } catch(e){ console.warn('site.json load failed', e); }
+    await new Promise(r=>setTimeout(r, 700));
   }
-} catch(e){ console.warn('site.json load failed', e); }
+  return null;
+}
+const _srv = await loadServerUrl();
+if(_srv){ WS_SERVER = _srv; try { localStorage.setItem('wsServer', WS_SERVER); } catch(e){} }
+else console.warn('using saved server address', WS_SERVER);
 
 (function(){
 'use strict';
@@ -232,14 +239,31 @@ function initRoom(code,isHost){
   NET.peers={}; NET.remotePlayers={};
   NET.active=false; NET.hostId=isHost?'':NET.hostId;
   if(NET.ws){ try{ NET.ws.close(); }catch(e){} NET.ws=null; }
-  let base = (WS_SERVER||'ws://localhost:8765').replace(/\/$/,'');
+  NET.attempt=0; NET.failed=false;
+  connectRoom(code,isHost);
+}
+
+function roomUrl(code,isHost){
+  let base = (WS_SERVER||'ws://localhost:8765').trim().replace(/\/+$/,'');
   if(base.startsWith('https://')) base = 'wss://' + base.slice(8);
   else if(base.startsWith('http://')) base = 'ws://' + base.slice(7);
-  const url = base + '/?room=' + encodeURIComponent(code) + (isHost ? '&host=1' : '');
-  const ws = new WebSocket(url);
-  NET.ws=ws;
+  if(!/^wss?:\/\//i.test(base)) base = 'wss://' + base;
+  return base + '/?room=' + encodeURIComponent(code) + (isHost ? '&host=1' : '');
+}
+
+function connectRoom(code,isHost){
+  const url = roomUrl(code,isHost);
+  NET.url = url;
   NET.send = netSend;
+  let ws;
+  try { ws = new WebSocket(url); }
+  catch(e){ NET.error='bad server address'; NET.failed=true; return; }
+  NET.ws = ws;
+  let opened = false;
+  // A join that never opens must not sit on "connecting..." forever.
+  const openTimer = setTimeout(()=>{ if(!opened){ try{ ws.close(); }catch(e){} } }, 7000);
   ws.onopen = () => {
+    opened = true; clearTimeout(openTimer);
     console.log('ws open', url);
     try { ws.send(JSON.stringify({t:'join', name: isHost?'HOST':'P', isHost:!!isHost})); } catch(e){ console.warn('join send failed',e); }
   };
@@ -272,8 +296,23 @@ function initRoom(code,isHost){
     handleIncoming(data, data.from || data.id);
   };
   ws.onclose = (ev) => {
-    console.warn('ws close', ev.code, ev.reason);
-    if(NET.active){ cleanupNetwork(); if(!isHost){ state='menu'; try{ updateMenuItems(); }catch(e){} audioSys.startMusic('menu'); } }
+    clearTimeout(openTimer);
+    console.warn('ws close', ev.code, ev.reason, url);
+    if(NET.ws!==ws) return;          // a newer socket already took over
+    if(NET.active){
+      cleanupNetwork();
+      if(!isHost){ state='menu'; try{ updateMenuItems(); }catch(e){} audioSys.startMusic('menu'); }
+      return;
+    }
+    // Not in yet. A fresh quick tunnel is often slow to become reachable and
+    // phone networks drop the first try, so try again a few times.
+    NET.attempt=(NET.attempt||0)+1;
+    if(NET.attempt<=3){
+      NET.error='retry '+NET.attempt+'/3';
+      setTimeout(()=>{ if(NET.ws===ws && !NET.active && state==='connecting') connectRoom(code,isHost); }, 700*NET.attempt);
+    } else {
+      NET.error='cannot reach server'; NET.failed=true;
+    }
   };
   ws.onerror = (e) => { console.warn('ws error', e); if(NET.ws===ws) NET.error='ws-error'; };
 }
@@ -550,6 +589,7 @@ function cleanupNetwork(){
   NET.active=false; NET.isHost=false; NET.peers={}; NET.remotePlayers={}; NET.send=null; NET.hostId=''; NET.selfId='';
   NET.pendingSounds=[];
   NET._lobbyT=0;
+  NET.attempt=0; NET.failed=false; NET.url='';
 }
 
 /* ============================================================
@@ -1625,6 +1665,8 @@ function update(dt){
       }
       NET._snapT=(NET._snapT||0)+dt;
       if(NET._snapT>=0.05){ NET._snapT=0; hostSendSnapshot(); }
+      NET._pingT=(NET._pingT||0)+dt;
+      if(NET._pingT>1.5){ NET._pingT=0; netSend({t:'ping',c:performance.now()|0}); }
     } else {
       // The local player is simulated here, so own movement has zero delay.
       updatePlayer(dt);
@@ -2098,8 +2140,11 @@ function renderMPJoin(){
 function renderConnecting(){
   ctx.fillStyle='#08060e'; ctx.fillRect(0,0,W,H);
   const dots='...'.slice(0,(Math.floor(gameTime*3)%4));
-  text('CONNECTING'+dots,W/2,H/2-20,'#c9a6ff',16,'center');
-  text('establishing peer connection',W/2,H/2+4,'#6b4f96',8,'center');
+  text(NET.failed?'COULD NOT CONNECT':'CONNECTING'+dots,W/2,H/2-34,NET.failed?'#ff2d55':'#c9a6ff',16,'center');
+  text(NET.failed?'the server did not answer':'connecting to the server',W/2,H/2-10,'#6b4f96',8,'center');
+  const shown=(WS_SERVER||'').replace(/^https?:\/\//,'').replace(/^wss?:\/\//,'');
+  text('server: '+shown,W/2,H/2+66,'#4a3a66',7,'center');
+  if(NET.error) text(NET.error,W/2,H/2+78,'#8a6fb0',7,'center');
   ctx.strokeStyle='#8b5cf6'; ctx.lineWidth=2;
   ctx.beginPath(); ctx.arc(W/2,H/2+30,10,gameTime*4,gameTime*4+Math.PI*1.5); ctx.stroke();
   text('ESC — CANCEL',W-6,H-6,'#2a1f3d',7,'right');
