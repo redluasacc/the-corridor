@@ -973,6 +973,23 @@ function renderTouch(){
   }
   if(!TOUCH.everUsed) text('LEFT THUMB MOVE  •  RIGHT THUMB AIM + FIRE',W/2,H-14,'rgba(200,180,230,0.5)',7,'center');
 }
+
+function renderCursor(){
+  if(TOUCH.on) return;
+  const mx=clamp(mouse.x,0,W-1), my=clamp(mouse.y,0,H-1);
+  ctx.fillStyle='#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(mx,my);
+  ctx.lineTo(mx,my+15);
+  ctx.lineTo(mx+4,my+11);
+  ctx.lineTo(mx+9,my+17);
+  ctx.lineTo(mx+11,my+15);
+  ctx.lineTo(mx+6,my+9);
+  ctx.lineTo(mx+10,my+9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle='#000000'; ctx.lineWidth=1; ctx.stroke();
+}
 function touchEnterCode(){
   let c=null;
   try{ c=window.prompt('ROOM CODE (4 letters or digits)',''); }catch(e){ c=null; }
@@ -3302,6 +3319,7 @@ function loop(t){
   if(dt<0) dt=0;
   update(dt);
   render();
+  if(!TOUCH.on && state!=='playing') renderCursor();
 }
 // Bring back money, upgrades and mission progress.
 try{ const _d=JSON.parse(localStorage.getItem('corrSave')||'null'); if(_d) applySaveDoc(_d); }catch(e){}
